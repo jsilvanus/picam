@@ -1,0 +1,544 @@
+openapi: 3.1.0
+info:
+  title: PiCam API
+  version: 1.0.0
+  description: PTZ Camera Management and Streaming Control API
+  contact:
+    name: Pi Ecosystem
+  license:
+    name: MIT
+servers:
+  - url: http://localhost:3102
+    description: Default local server
+  - url: http://{host}:3102
+    variables:
+      host:
+        default: localhost
+        description: Camera service hostname
+
+paths:
+  /health:
+    get:
+      summary: Health check
+      operationId: getHealthCheck
+      tags:
+        - System
+      responses:
+        '200':
+          description: Service is healthy
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    enum: [ok]
+                  service:
+                    type: string
+                    example: picam
+
+  /api/v1/health:
+    get:
+      summary: Health check (API v1)
+      operationId: getHealthCheckV1
+      tags:
+        - System
+      responses:
+        '200':
+          description: Service is healthy
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    enum: [ok]
+                  service:
+                    type: string
+                    example: picam
+
+  /events:
+    get:
+      summary: Server-Sent Events stream for camera events
+      operationId: getEventsStream
+      tags:
+        - Events
+      description: Connect to receive real-time camera events including stream updates, telemetry, and status changes
+      responses:
+        '200':
+          description: Event stream established
+          headers:
+            Content-Type:
+              schema:
+                type: string
+                example: text/event-stream
+            Cache-Control:
+              schema:
+                type: string
+                example: no-cache
+          content:
+            text/event-stream:
+              schema:
+                type: object
+                properties:
+                  type:
+                    type: string
+                    example: "ready"
+                  data:
+                    type: object
+
+  /api/v1/events:
+    get:
+      summary: Server-Sent Events stream for camera events (API v1)
+      operationId: getEventsStreamV1
+      tags:
+        - Events
+      responses:
+        '200':
+          description: Event stream established
+          content:
+            text/event-stream: {}
+
+  /api/v1/freed/stats:
+    get:
+      summary: Get FreeD receiver statistics
+      operationId: getFreedStats
+      tags:
+        - Telemetry
+      description: Returns FreeD UDP receiver status and statistics
+      responses:
+        '200':
+          description: FreeD receiver stats
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  listening:
+                    type: boolean
+                    description: Whether the FreeD receiver is actively listening
+                  port:
+                    type: integer
+                    nullable: true
+                    description: UDP port number if listening, null otherwise
+
+  /api/v1/cameras:
+    get:
+      summary: List all cameras
+      operationId: listCameras
+      tags:
+        - Cameras
+      responses:
+        '200':
+          description: List of configured cameras
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/CameraInfo'
+
+  /api/v1/camera/{cameraId}/position:
+    get:
+      summary: Get camera position
+      operationId: getCameraPosition
+      tags:
+        - Camera Control
+      parameters:
+        - name: cameraId
+          in: path
+          required: true
+          schema:
+            type: string
+            example: "1"
+      responses:
+        '200':
+          description: Current camera position
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CameraPosition'
+        '502':
+          description: Camera unreachable
+        '503':
+          description: Camera not configured or busy
+
+    post:
+      summary: Move camera to position
+      operationId: setCameraPosition
+      tags:
+        - Camera Control
+      parameters:
+        - name: cameraId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CameraPositionUpdate'
+      responses:
+        '200':
+          description: Position updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CameraPosition'
+        '422':
+          description: Invalid position values
+        '502':
+          description: Camera unreachable
+        '503':
+          description: Camera not configured
+
+  /api/v1/camera/{cameraId}/pan:
+    post:
+      summary: Pan camera
+      operationId: panCamera
+      tags:
+        - Camera Control
+      parameters:
+        - name: cameraId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                direction:
+                  type: string
+                  enum: [left, right, stop]
+                  description: Pan direction
+      responses:
+        '200':
+          description: Pan command sent
+        '502':
+          description: Camera unreachable
+        '503':
+          description: Camera not configured
+
+  /api/v1/camera/{cameraId}/tilt:
+    post:
+      summary: Tilt camera
+      operationId: tiltCamera
+      tags:
+        - Camera Control
+      parameters:
+        - name: cameraId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                direction:
+                  type: string
+                  enum: [up, down, stop]
+                  description: Tilt direction
+      responses:
+        '200':
+          description: Tilt command sent
+        '502':
+          description: Camera unreachable
+
+  /api/v1/camera/{cameraId}/zoom:
+    post:
+      summary: Zoom camera
+      operationId: zoomCamera
+      tags:
+        - Camera Control
+      parameters:
+        - name: cameraId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                action:
+                  type: string
+                  enum: [in, out, stop]
+                  description: Zoom action
+      responses:
+        '200':
+          description: Zoom command sent
+        '502':
+          description: Camera unreachable
+
+  /api/v1/camera/{cameraId}/presets:
+    get:
+      summary: List camera presets
+      operationId: listCameraPresets
+      tags:
+        - Presets
+      parameters:
+        - name: cameraId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: List of preset positions
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/PresetPosition'
+
+    post:
+      summary: Save current position as preset
+      operationId: saveCameraPreset
+      tags:
+        - Presets
+      parameters:
+        - name: cameraId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                presetId:
+                  type: string
+                name:
+                  type: string
+      responses:
+        '200':
+          description: Preset saved
+        '502':
+          description: Camera unreachable
+
+  /api/v1/camera/{cameraId}/preset/{presetId}:
+    post:
+      summary: Recall a preset position
+      operationId: recallCameraPreset
+      tags:
+        - Presets
+      parameters:
+        - name: cameraId
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: presetId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Preset recalled
+        '404':
+          description: Preset not found
+        '502':
+          description: Camera unreachable
+
+  /api/v1/camera/{cameraId}/stream:
+    get:
+      summary: Get camera stream status
+      operationId: getCameraStreamStatus
+      tags:
+        - Streams
+      parameters:
+        - name: cameraId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Stream status
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StreamStatus'
+
+  /api/v1/camera/{cameraId}/blur:
+    get:
+      summary: Get camera blur status
+      operationId: getCameraBlurStatus
+      tags:
+        - Image Control
+      parameters:
+        - name: cameraId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Blur status
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  blurred:
+                    type: boolean
+                  timestamp:
+                    type: string
+                    format: date-time
+
+    post:
+      summary: Enable or disable camera blur
+      operationId: setCameraBlur
+      tags:
+        - Image Control
+      parameters:
+        - name: cameraId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                enabled:
+                  type: boolean
+      responses:
+        '200':
+          description: Blur status updated
+
+components:
+  schemas:
+    CameraInfo:
+      type: object
+      properties:
+        id:
+          type: string
+          example: "1"
+        name:
+          type: string
+          example: "Camera 1"
+        host:
+          type: string
+          format: ipv4
+          example: "192.168.1.100"
+        connected:
+          type: boolean
+        status:
+          type: string
+          enum: [healthy, warning, error, unknown]
+
+    CameraPosition:
+      type: object
+      properties:
+        pan:
+          type: number
+          format: double
+          description: Pan position in degrees
+        tilt:
+          type: number
+          format: double
+          description: Tilt position in degrees
+        zoom:
+          type: number
+          format: double
+          description: Zoom factor
+        focus:
+          type: number
+          format: double
+          nullable: true
+        timestamp:
+          type: string
+          format: date-time
+
+    CameraPositionUpdate:
+      type: object
+      properties:
+        pan:
+          type: number
+          format: double
+        tilt:
+          type: number
+          format: double
+        zoom:
+          type: number
+          format: double
+        focus:
+          type: number
+          format: double
+          nullable: true
+
+    PresetPosition:
+      type: object
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        pan:
+          type: number
+        tilt:
+          type: number
+        zoom:
+          type: number
+
+    StreamStatus:
+      type: object
+      properties:
+        active:
+          type: boolean
+        url:
+          type: string
+          format: uri
+          nullable: true
+        protocol:
+          type: string
+          enum: [rtsp, rtmp]
+          nullable: true
+        bitrate:
+          type: integer
+          nullable: true
+        timestamp:
+          type: string
+          format: date-time
+
+tags:
+  - name: System
+    description: System health and status
+  - name: Events
+    description: Real-time event streaming
+  - name: Telemetry
+    description: Camera telemetry data
+  - name: Cameras
+    description: Camera information and listing
+  - name: Camera Control
+    description: PTZ and camera movement control
+  - name: Presets
+    description: Camera preset management
+  - name: Streams
+    description: Camera streaming endpoints
+  - name: Image Control
+    description: Image processing and effects
