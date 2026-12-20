@@ -62,3 +62,45 @@ test("keepStream restarts a stopped push only for listed cameras", async () => {
   assert.equal(await svc.keepStream("cam1"), false, "already streaming: nothing sent");
   await svc.close();
 });
+
+test("auto-cycle: off without options, asks once while live, cycles when not live, then waits the cooldown", async () => {
+  const { calls, fetchFn } = fakePipoe();
+  const cycler = new PipoePowerCycler({ baseUrl: "http://pipoe", fetchFn });
+  assert.equal(await service(cycler).maybeAutoCycle("cam1"), "off");
+
+  let live = true;
+  let now = 0;
+  const events: unknown[] = [];
+  const s = new CameraService({
+    mode: "simulation",
+    powerCycler: cycler,
+    presetStore: new PresetStore({}),
+    eventBroker: { emit: (e: unknown) => events.push(e) } as never,
+    autoCycle: { offMs: 10_000, cooldownMs: 900_000, isLive: async () => live, now: () => now }
+  });
+  assert.equal(await s.maybeAutoCycle("cam1"), "approval-needed");
+  assert.equal(await s.maybeAutoCycle("cam1"), "approval-needed");
+  assert.equal(events.length, 0, "no health event without a running health monitor");
+  assert.equal(calls.length, 0, "never cycles during a live broadcast");
+
+  live = false;
+  assert.equal(await s.maybeAutoCycle("cam1"), "cycled");
+  assert.deepEqual(JSON.parse(calls[0]!.body), { offMs: 10_000 });
+  now += 600_000;
+  assert.equal(await s.maybeAutoCycle("cam1"), "cooldown");
+  now += 300_000;
+  assert.equal(await s.maybeAutoCycle("cam1"), "cycled");
+  assert.equal(calls.length, 2);
+});
+
+test("auto-cycle: unknown broadcast state counts as live", async () => {
+  const { calls, fetchFn } = fakePipoe();
+  const s = new CameraService({
+    mode: "simulation",
+    powerCycler: new PipoePowerCycler({ baseUrl: "http://pipoe", fetchFn }),
+    presetStore: new PresetStore({}),
+    autoCycle: { isLive: async () => { throw new Error("pitube down"); } }
+  });
+  assert.equal(await s.maybeAutoCycle("cam1"), "approval-needed");
+  assert.equal(calls.length, 0);
+});

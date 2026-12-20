@@ -15,7 +15,7 @@ import type { PanTiltDirection, SmartFrameMode, ZoomAction } from "./visca-proto
 import type { ImageSettings, ImageSettingsPatch, StreamSettings, StreamSettingsPatch } from "./camera-settings.js";
 import { PresetStore } from "./preset-store.js";
 import { PipoePowerCycler, PowerCycleError } from "./power-cycler.js";
-import { HealthTracker, type CameraHealth } from "./camera-health.js";
+import { HealthTracker, type CameraHealth, type HealthOptions } from "./camera-health.js";
 import { CameraContextTracker, type CameraContext } from "./camera-context.js";
 import {
   CameraSettlingTracker,
@@ -62,6 +62,20 @@ export interface CameraServiceOptions {
   powerCycler?: PipoePowerCycler | undefined;
   presetStore?: PresetStore | undefined;
   settlingTrackerOptions?: SettlingTrackerOptions | undefined;
+  /** Automatic PoE cycle of a frozen camera (PICAM_AUTO_CYCLE). Off when unset; needs powerCycler too. */
+  autoCycle?: AutoCycleOptions | undefined;
+  /** Options for each camera's HealthTracker (e.g. viscaHungAfterMs). */
+  healthOptions?: HealthOptions | undefined;
+}
+
+export interface AutoCycleOptions {
+  /** PoE off time per cycle (default 10000 ms). */
+  offMs?: number;
+  /** Least time between two automatic cycles of one camera (default 900000 ms = 15 min). */
+  cooldownMs?: number;
+  /** True while a broadcast is live; then picam asks (emits health:approval-needed) instead of cycling. */
+  isLive?: () => Promise<boolean>;
+  now?: () => number;
 }
 
 function basicAuth(user?: string, password?: string): { user: string; password: string } | undefined {
@@ -84,6 +98,10 @@ export class CameraService {
   private readonly cycling = new Set<string>();
   private readonly keepStreams: Set<string>;
   private healthRounds = 0;
+  private readonly autoCycle?: AutoCycleOptions | undefined;
+  private readonly healthOptions?: HealthOptions | undefined;
+  private readonly lastAutoCycle = new Map<string, number>();
+  private readonly approvalAsked = new Set<string>();
   /** Cameras that should be blurred; set when blur is turned on, cleared by an explicit off or autofocus. */
   private readonly stickyBlur = new Set<string>();
   private readonly blurCameras: Set<string>;
@@ -100,6 +118,8 @@ export class CameraService {
     this.pigatewayUrl = (options.pigatewayUrl ?? "http://127.0.0.1:3000").replace(/\/+$/, "");
     this.fetchFn = options.fetchFn ?? globalThis.fetch;
     this.powerCycler = options.powerCycler;
+    this.autoCycle = options.autoCycle;
+    this.healthOptions = options.healthOptions;
     this.keepStreams = new Set(options.keepStreams ?? []);
     this.presetStore =
       options.presetStore ??
@@ -395,7 +415,7 @@ export class CameraService {
   /** Starts the liveness probes of all cameras (read-only). intervalMs 0 = off. */
   startHealthMonitor(intervalMs: number): void {
     if (intervalMs <= 0 || this.healthTimer) return;
-    for (const id of this.cameras.keys()) this.health.set(id, new HealthTracker(id));
+    for (const id of this.cameras.keys()) this.health.set(id, new HealthTracker(id, this.healthOptions));
     const round = async (): Promise<void> => {
       await Promise.all(
         [...this.cameras].map(async ([id, cam]) => {
@@ -408,9 +428,15 @@ export class CameraService {
             return;
           }
           if (changed) {
-            this.logger?.warn({ camera: id, state: changed.state, failing: changed.failing }, "Camera health changed");
+            const last = changed.transitions[changed.transitions.length - 1];
+            this.logger?.warn(
+              { camera: id, state: changed.state, failing: changed.failing, okForMs: last?.okForMs },
+              "Camera health changed"
+            );
             this.eventBroker?.emit({ type: "health", data: changed });
+            if (changed.state !== "frozen") this.approvalAsked.delete(id);
           }
+          if (tracker.get().state === "frozen") await this.maybeAutoCycle(id);
           // After a power-cycle, reboot or power cut the camera comes back without its RTMP push.
           // Check right after it turns ok, then every 4th round.
           if (tracker.get().state === "ok" && (changed?.state === "ok" || this.healthRounds % 4 === 0)) {
@@ -426,7 +452,45 @@ export class CameraService {
   }
 
   /**
-   * Hard power-cycle over PoE (pipoe). Manual only: nothing calls this automatically.
+   * Automatic recovery of a frozen camera: one PoE cycle, at most once per cooldown.
+   * Never while a broadcast is live; then it emits a health "approval-needed" event once per freeze instead.
+   * Returns what it did, for logs and tests.
+   */
+  async maybeAutoCycle(id: string): Promise<"off" | "cooldown" | "approval-needed" | "cycled" | "failed"> {
+    const opts = this.autoCycle;
+    if (!opts || !this.powerCycler) return "off";
+    const now = (opts.now ?? Date.now)();
+    const last = this.lastAutoCycle.get(id);
+    if (last !== undefined && now - last < (opts.cooldownMs ?? 900_000)) return "cooldown";
+    let live = true;
+    try {
+      live = opts.isLive ? await opts.isLive() : false;
+    } catch (err) {
+      // Unknown broadcast state counts as live: never cut a picture that might be on air.
+      this.logger?.warn({ err, camera: id }, "Could not read broadcast state; not auto-cycling");
+    }
+    if (live) {
+      if (!this.approvalAsked.has(id)) {
+        this.approvalAsked.add(id);
+        this.logger?.warn({ camera: id }, "Camera frozen during a live broadcast; power-cycle needs approval");
+        const health = this.health.get(id)?.get();
+        if (health) this.eventBroker?.emit({ type: "health", data: { ...health, recovery: "approval-needed" } });
+      }
+      return "approval-needed";
+    }
+    this.lastAutoCycle.set(id, now);
+    try {
+      await this.powerCycle(id, { offMs: opts.offMs ?? 10_000 });
+      this.logger?.warn({ camera: id }, "Frozen camera power-cycled automatically");
+      return "cycled";
+    } catch (err) {
+      this.logger?.warn({ err, camera: id }, "Automatic power-cycle failed");
+      return "failed";
+    }
+  }
+
+  /**
+   * Hard power-cycle over PoE (pipoe). Called by hand, or by maybeAutoCycle when PICAM_AUTO_CYCLE is on.
    * Refused (reason "healthy") while the health monitor says the camera is ok, unless force is set,
    * because cutting power also cuts the camera's SDI picture to the switcher.
    */
