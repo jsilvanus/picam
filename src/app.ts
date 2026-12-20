@@ -53,6 +53,21 @@ export function buildApp(config: AppConfig): BuildAppResult {
     keepStreams: config.keepStreams,
     powerCycler: config.pipoeUrl
       ? new PipoePowerCycler({ baseUrl: config.pipoeUrl, apiKey: config.pipoeApiKey, ports: config.poePorts })
+      : undefined,
+    healthOptions: { viscaHungAfterMs: config.viscaHungAfterMs },
+    autoCycle: config.autoCycle
+      ? {
+          offMs: config.autoCycleOffMs,
+          cooldownMs: config.autoCycleCooldownMs,
+          isLive: async () => {
+            // Without pitube the broadcast state is unknown; treat it as live so picam asks instead of cutting.
+            if (!config.pitubeUrl) return true;
+            const res = await fetch(`${config.pitubeUrl.replace(/\/+$/, "")}/api/v1/status`, { signal: AbortSignal.timeout(3000) });
+            if (!res.ok) throw new Error(`pitube status HTTP ${res.status}`);
+            const body = (await res.json()) as { level?: string; state?: string };
+            return body.level === "live" || body.level === "testing" || body.state === "live";
+          }
+        }
       : undefined
   });
 

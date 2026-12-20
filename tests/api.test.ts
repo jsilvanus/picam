@@ -56,6 +56,11 @@ test("API routes handle camera listing and movements", async (t) => {
 
   const powerRes = await client.setPower("cam1", false);
   assert.equal(powerRes.success, true);
+
+  // 7. On-demand read-only camera test
+  const testRes = await client.testCamera("cam1");
+  assert.equal(testRes.success, true);
+  assert.deepEqual(testRes.probes, { visca: true, http: true, rtsp: true });
 });
 
 test("privacy blur on a sticky camera is re-applied after a preset recall", async (t) => {

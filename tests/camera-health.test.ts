@@ -54,3 +54,31 @@ test("adapter probe: HTTP and RTSP answers are seen, a silent VISCA port is a fa
     rtsp.close();
   }
 });
+
+test("health: VISCA alone failing for 60 s is frozen (control hang), with time since ok", () => {
+  let t = 0;
+  const h = new HealthTracker("cam1", { now: () => t });
+  h.record(good); h.record(good); // starts ok; okSince is only known after a change to ok
+  const noVisca = { ...good, visca: false };
+  for (let i = 0; i < 4; i++) { h.record(noVisca); t += 15_000; }
+  const frozen = h.record(noVisca); // 60 s of VISCA failure
+  assert.equal(frozen?.state, "frozen");
+  assert.deepEqual(frozen?.failing, ["visca"]);
+  assert.equal(h.record(noVisca), null, "stays frozen while VISCA is still silent");
+  t += 15_000;
+  assert.equal(h.record(good)?.state, "degraded");
+  h.record(good);
+  assert.equal(h.record(good)?.state, "ok");
+  t += 3_600_000;
+  for (let i = 0; i < 4; i++) { h.record(noVisca); t += 15_000; }
+  const again = h.record(noVisca);
+  assert.equal(again?.state, "frozen");
+  assert.equal(again?.transitions.at(-1)?.okForMs, 3_600_000 + 60_000);
+});
+
+test("health: viscaHungAfterMs 0 keeps a VISCA-only failure at degraded", () => {
+  let t = 0;
+  const h = new HealthTracker("cam1", { now: () => t, viscaHungAfterMs: 0 });
+  for (let i = 0; i < 10; i++) { h.record({ ...good, visca: false }); t += 15_000; }
+  assert.equal(h.get().state, "degraded");
+});

@@ -102,6 +102,13 @@ export class PiCamClient {
     });
   }
 
+  async getPreset(
+    cameraId: string,
+    presetId: number
+  ): Promise<{ cameraId: string; presetId: number; stored: boolean; preset: unknown }> {
+    return this.request(`/api/v1/cameras/${cameraId}/presets/${presetId}`);
+  }
+
   async savePreset(
     cameraId: string,
     presetId: number,
@@ -191,6 +198,12 @@ export class PiCamClient {
 
   async getContext(cameraId: string): Promise<CameraContext> {
     return this.request(`/api/v1/cameras/${cameraId}/context`);
+  }
+
+  async testCamera(cameraId: string): Promise<{ cameraId: string; success: boolean; probes: { visca: boolean; http: boolean; rtsp: boolean } }> {
+    return this.request(`/api/v1/cameras/${cameraId}/test`, {
+      method: "POST"
+    });
   }
 
   async getSettings(cameraId: string): Promise<{ cameraId: string; stream: StreamSettings; image: ImageSettings; writeAllowed: boolean }> {

@@ -52,6 +52,11 @@ pnpm exec picam zoom cam1 stop
 # Preset management
 pnpm exec picam preset recall cam1 1
 pnpm exec picam preset save cam1 2 "Pulpit"
+pnpm exec picam preset get cam1 1
+pnpm exec picam preset verify cam1 1
+
+# Read-only one-shot camera test
+pnpm exec picam test cam1
 
 # Focus & privacy
 pnpm exec picam focus cam1 auto
@@ -85,6 +90,10 @@ Set via environment variables or a `.env` file:
 | `PICAM_FREED_UDP_PORT` | _(unset = no receiver)_ | UDP port picam listens on for the cameras' FreeD D1 telemetry (e.g. `40000`, the port `PICAM_FREED_TARGET` points to). Feeds the settling tracker and the camera context. Only one process can own the port: stop pigateway's FreeD receiver first; picam retries binding every 15 s. `GET /api/v1/freed/stats` shows counters |
 | `PICAM_FREED_UDP_HOST` / `PICAM_FREED_ALLOWED_HOSTS` | `0.0.0.0` / any | Bind address and accepted camera source IPs (comma list) |
 | `PICAM_PIPOE_URL` / `PICAM_PIPOE_API_KEY` | _(unset = no power-cycle)_ | pipoe service for hard power-cycles over PoE (`POST /cameras/:id/power-cycle`) |
+| `PICAM_VISCA_HUNG_AFTER_MS` | `60000` | VISCA alone failing this long counts as `frozen` (a control hang while video and web stay up); `0` = off |
+| `PICAM_AUTO_CYCLE` | _(off)_ | `1` power-cycles a `frozen` camera over pipoe by itself. Never while pitube reports a live or testing broadcast (or its state is unknown); then it emits a `health` event with `recovery: "approval-needed"` once per freeze |
+| `PICAM_AUTO_CYCLE_OFF_MS` / `PICAM_AUTO_CYCLE_COOLDOWN_MS` | `10000` / `900000` | PoE off time per automatic cycle, and the least time between two automatic cycles of one camera |
+| `PICAM_PITUBE_URL` | _(unset)_ | pitube base URL for the live check; unset means the broadcast state is unknown, so auto-cycle only asks |
 | `PICAM_POE_PORTS` | camera id | pipoe port per camera, e.g. `cam1=7,cam2=8`; without it picam asks pipoe for a port named like the camera (`PIPOE_PORT_NAMES`) |
 | `PICAM_KEEP_STREAMS` | _(empty)_ | Comma list (e.g. `cam1,cam2`). When such a camera is healthy but reports its RTMP push stopped (after a power-cycle, reboot or power cut), picam starts the push again. Checked when health turns ok and every 4th health round; needs the health monitor |
 | `PICAM_RECALL_STILL_MS` | `1500` | A recall to the preset the camera is already at (no motion) counts as landed after the camera is still this long; a recall with no stored coordinates ends as "unknown preset" after twice this. Any recall stops counting as moving after 20 s |
@@ -144,7 +153,7 @@ The CGI calls come from the camera's web UI and have not been run against a real
 
 ## Camera health
 
-In production mode picam probes each camera every `PICAM_HEALTH_INTERVAL_MS` (default 15000, 0 = off), read-only: VISCA power inquiry, an HTTP answer from the web server, and an RTSP `OPTIONS` answer on TCP 554. `GET /api/v1/cameras/:id/health` and the SSE event `health` give `state` (`ok`, `degraded` after one probe fails 3 rounds in a row, `frozen` after two or more probes fail for 30 s; 3 good rounds restore `ok`), the latest probes, which ones fail, and the last 50 transitions. The cameras have no log export on firmware V90, so this external view is the evidence for freezes. picam does not power-cycle cameras yet.
+In production mode picam probes each camera every `PICAM_HEALTH_INTERVAL_MS` (default 15000, 0 = off), read-only: VISCA power inquiry, an HTTP answer from the web server, and an RTSP `OPTIONS` answer on TCP 554. `GET /api/v1/cameras/:id/health` and the SSE event `health` give `state` (`ok`, `degraded` after one probe fails 3 rounds in a row, `frozen` after two or more probes fail for 30 s, or VISCA alone for `PICAM_VISCA_HUNG_AFTER_MS`; 3 good rounds restore `ok`; a change to `frozen` records `okForMs`, how long the camera had been ok), the latest probes, which ones fail, and the last 50 transitions. The cameras have no log export on firmware V90, so this external view is the evidence for freezes. With `PICAM_AUTO_CYCLE=1` picam power-cycles a frozen camera over pipoe, as described in the table above; it is off by default.
 
 ## Power-cycle (hung camera)
 

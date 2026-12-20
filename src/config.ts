@@ -22,6 +22,14 @@ export interface AppConfig {
   /** pipoe URL for hard power-cycles over PoE (PICAM_PIPOE_URL). Unset = power-cycle unavailable. */
   pipoeUrl?: string | undefined;
   pipoeApiKey?: string | undefined;
+  /** Automatic PoE cycle of a frozen camera (PICAM_AUTO_CYCLE=1, default off). */
+  autoCycle: boolean;
+  autoCycleOffMs: number;
+  autoCycleCooldownMs: number;
+  /** pitube URL; while it reports a live broadcast, auto-cycle asks instead (PICAM_PITUBE_URL). */
+  pitubeUrl?: string | undefined;
+  /** VISCA-only failure time before "frozen" (PICAM_VISCA_HUNG_AFTER_MS, default 60000, 0 = off). */
+  viscaHungAfterMs: number;
   /** Camera id to pipoe port name/number (PICAM_POE_PORTS=cam1=7,cam2=8); default is the camera id. */
   poePorts: Record<string, string>;
   cam1Name: string;
@@ -74,6 +82,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     keepStreams: (env["PICAM_KEEP_STREAMS"] ?? "").split(",").map((x) => x.trim()).filter(Boolean),
     pipoeUrl: env["PICAM_PIPOE_URL"]?.trim() || undefined,
     pipoeApiKey: env["PICAM_PIPOE_API_KEY"]?.trim() || undefined,
+    autoCycle: env["PICAM_AUTO_CYCLE"] === "1" || env["PICAM_AUTO_CYCLE"] === "true",
+    autoCycleOffMs: Math.min(60_000, Math.max(1_000, Number.parseInt(env["PICAM_AUTO_CYCLE_OFF_MS"] ?? "10000", 10) || 10_000)),
+    autoCycleCooldownMs: Math.max(60_000, Number.parseInt(env["PICAM_AUTO_CYCLE_COOLDOWN_MS"] ?? "900000", 10) || 900_000),
+    pitubeUrl: env["PICAM_PITUBE_URL"]?.trim() || undefined,
+    viscaHungAfterMs: Math.max(0, Number.parseInt(env["PICAM_VISCA_HUNG_AFTER_MS"] ?? "60000", 10) || 0),
     poePorts: parsePoePorts(env["PICAM_POE_PORTS"]),
     cam1Name: env["PICAM_CAM1_NAME"] ?? "Camera 1",
     cam1Host: env["PICAM_CAM1_HOST"] ?? "",

@@ -186,6 +186,15 @@ test("API routes support saving preset with FreeD & thumbnail, retrieving thumbn
   assert.equal(p1.coordinates?.pan, 12.34);
   assert.ok(p1.thumbnail);
 
+  // 3b. Verify the read-only preset lookup reports stored location
+  const presetRes = await app.inject({
+    method: "GET",
+    url: "/api/v1/cameras/cam1/presets/1"
+  });
+  assert.equal(presetRes.statusCode, 200);
+  assert.equal(presetRes.json().stored, true);
+  assert.equal(presetRes.json().preset.coordinates.pan, 12.34);
+
   // 4. Recall preset 1
   const recallRes = await app.inject({
     method: "POST",

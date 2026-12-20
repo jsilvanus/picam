@@ -15,8 +15,17 @@ export interface CameraHealth {
   failing: Array<keyof ProbeResult>;
   since: string;
   checkedAt: string | null;
+  /** Set on the event picam emits when a frozen camera needs an approved power-cycle (live broadcast). */
+  recovery?: "approval-needed";
   /** Recent state changes, newest last (at most 50). */
-  transitions: Array<{ at: string; from: HealthState; to: HealthState; failing: Array<keyof ProbeResult> }>;
+  transitions: Array<{
+    at: string;
+    from: HealthState;
+    to: HealthState;
+    failing: Array<keyof ProbeResult>;
+    /** On a change to frozen: how long the camera had been ok before it (ms), null when unknown. */
+    okForMs?: number | null;
+  }>;
 }
 
 export interface HealthOptions {
@@ -26,6 +35,11 @@ export interface HealthOptions {
   frozenAfterMs?: number;
   /** Consecutive all-good rounds needed to return to ok (default 3). */
   recoverRounds?: number;
+  /**
+   * How long VISCA alone must fail continuously before the camera counts as frozen (default 60000 ms, 0 = off).
+   * The AVer PTZ330 can hang its control while video and web stay up; without this that only reads "degraded".
+   */
+  viscaHungAfterMs?: number;
   now?: () => number;
 }
 
@@ -43,6 +57,8 @@ export class HealthTracker {
   private checkedAt: number | null = null;
   private readonly failRounds: Record<keyof ProbeResult, number> = { visca: 0, http: 0, rtsp: 0 };
   private multiFailSince: number | null = null;
+  private viscaFailSince: number | null = null;
+  private okSince: number | null = null;
   private goodRounds = 0;
   private readonly transitions: CameraHealth["transitions"] = [];
 
@@ -54,6 +70,7 @@ export class HealthTracker {
       degradedAfterRounds: options.degradedAfterRounds ?? 3,
       frozenAfterMs: options.frozenAfterMs ?? 30_000,
       recoverRounds: options.recoverRounds ?? 3,
+      viscaHungAfterMs: options.viscaHungAfterMs ?? 60_000,
       now: options.now ?? Date.now
     };
     this.since = this.opts.now();
@@ -69,19 +86,34 @@ export class HealthTracker {
 
     if (failing.length >= 2) this.multiFailSince ??= now;
     else this.multiFailSince = null;
+    if (!result.visca) this.viscaFailSince ??= now;
+    else this.viscaFailSince = null;
+    const viscaHung =
+      this.opts.viscaHungAfterMs > 0 &&
+      this.viscaFailSince !== null &&
+      now - this.viscaFailSince >= this.opts.viscaHungAfterMs;
     this.goodRounds = failing.length === 0 ? this.goodRounds + 1 : 0;
 
     let next: HealthState = this.state;
-    if (this.multiFailSince !== null && now - this.multiFailSince >= this.opts.frozenAfterMs) next = "frozen";
+    if ((this.multiFailSince !== null && now - this.multiFailSince >= this.opts.frozenAfterMs) || viscaHung) next = "frozen";
+    else if (this.state === "frozen" && !result.visca && this.opts.viscaHungAfterMs > 0) next = "frozen";
     else if (this.state !== "frozen" && NAMES.some((n) => this.failRounds[n] >= this.opts.degradedAfterRounds)) next = "degraded";
     else if (this.state === "frozen" && failing.length < 2 && this.goodRounds < this.opts.recoverRounds) next = "degraded";
     if (this.goodRounds >= this.opts.recoverRounds) next = "ok";
 
     if (next === this.state) return null;
-    this.transitions.push({ at: new Date(now).toISOString(), from: this.state, to: next, failing });
+    const okForMs = next === "frozen" ? (this.okSince === null ? null : now - this.okSince) : undefined;
+    this.transitions.push({
+      at: new Date(now).toISOString(),
+      from: this.state,
+      to: next,
+      failing,
+      ...(okForMs !== undefined ? { okForMs } : {})
+    });
     if (this.transitions.length > 50) this.transitions.shift();
     this.state = next;
     this.since = now;
+    if (next === "ok") this.okSince = now;
     return this.get();
   }
 
