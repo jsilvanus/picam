@@ -14,8 +14,8 @@ export class PresetStore {
   private loaded = false;
 
   constructor(options: PresetStoreOptions = {}) {
-    this.filePath = options.filePath ?? "data/presets.json";
-    this.thumbnailsDir = options.thumbnailsDir ?? "data/thumbnails";
+    this.filePath = options.filePath ?? process.env["PICAM_PRESETS_FILE"] ?? "data/presets.json";
+    this.thumbnailsDir = options.thumbnailsDir ?? process.env["PICAM_THUMBNAILS_DIR"] ?? "data/thumbnails";
   }
 
   async init(defaultPresets?: Record<string, CameraPreset[]>): Promise<void> {
