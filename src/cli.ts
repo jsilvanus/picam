@@ -19,6 +19,8 @@ COMMANDS:
   zoom <camId> <in|out|stop> [seconds] [--speed 0-7]
                                 Drive optical zoom; with seconds, stops by itself after that long
   preset recall <camId> <id>    Recall preset (0-254)
+  preset get <camId> <id>       Check whether the preset location is stored locally
+  preset verify <camId> <id>    Recall preset, wait for settling, and verify stored location
   preset save <camId> <id> [name]
                                 Save current position to preset
   preset reset <camId> <id>     Reset/clear preset
@@ -138,6 +140,44 @@ async function run(): Promise<void> {
         if (sub === "recall") {
           const res = await client.recallPreset(camId, presetId);
           console.log(json ? JSON.stringify(res, null, 2) : `Camera ${camId} recalled preset ${presetId}`);
+        } else if (sub === "get") {
+          try {
+            const res = await client.getPreset(camId, presetId);
+            console.log(json ? JSON.stringify(res, null, 2) : `Camera ${camId} preset ${presetId} is stored: ${JSON.stringify(res.preset)}`);
+          } catch (err: any) {
+            if (err.code === "PRESET_NOT_STORED") {
+              console.log(json ? JSON.stringify({ cameraId: camId, presetId, stored: false }) : `Camera ${camId} preset ${presetId} is NOT stored`);
+            } else {
+              throw err;
+            }
+          }
+        } else if (sub === "verify") {
+          let stored: unknown = null;
+          try {
+            stored = await client.getPreset(camId, presetId);
+          } catch (err: any) {
+            if (err.code !== "PRESET_NOT_STORED") throw err;
+          }
+          const recall = await client.recallPreset(camId, presetId);
+          let context = await client.getContext(camId);
+          const deadline = Date.now() + 20000;
+          while (context.moving && Date.now() < deadline) {
+            await new Promise((resolve) => setTimeout(resolve, 500));
+            context = await client.getContext(camId);
+          }
+          const result = {
+            cameraId: camId,
+            presetId,
+            recalled: recall.success,
+            stored: stored !== null,
+            storedPreset: stored,
+            context
+          };
+          console.log(json ? JSON.stringify(result, null, 2) : [
+            `Camera ${camId} preset ${presetId}: recalled=${result.recalled}`,
+            `Side storage: ${result.stored ? "stored" : "NOT stored"}`,
+            `Context: ${context.settled ? "settled" : "moving/unknown"}; preset=${context.presetId ?? "none"}; ptz=${context.ptz ? JSON.stringify(context.ptz) : "none"}; stale=${context.stale}`
+          ].join("\n"));
         } else if (sub === "save") {
           const res = await client.savePreset(camId, presetId, name);
           console.log(json ? JSON.stringify(res, null, 2) : `Camera ${camId} saved preset ${presetId}${name ? ` ("${name}")` : ""}`);

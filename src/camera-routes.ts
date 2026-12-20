@@ -197,6 +197,39 @@ export function registerCameraRoutes(
     }
   );
 
+  app.get<{ Params: { cameraId: string; presetId: string } }>(
+    "/api/v1/cameras/:cameraId/presets/:presetId",
+    async (request, reply) => {
+      const camera = cameraService.get(request.params.cameraId);
+      if (!camera) {
+        return reply.code(404).send({
+          error: { code: "CAMERA_NOT_FOUND", message: `Unknown camera ID: ${request.params.cameraId}` }
+        });
+      }
+
+      const presetId = Number(request.params.presetId);
+      if (!Number.isInteger(presetId) || presetId < 0 || presetId > 254) {
+        return reply.code(422).send({
+          error: { code: "INVALID_PRESET_ID", message: "presetId must be an integer between 0 and 254" }
+        });
+      }
+
+      const preset = cameraService.getPreset(request.params.cameraId, presetId);
+      if (!preset) {
+        return reply.code(404).send({
+          error: { code: "PRESET_NOT_STORED", message: `Preset ${presetId} is not stored for ${request.params.cameraId}` }
+        });
+      }
+
+      return reply.code(200).send({
+        cameraId: request.params.cameraId,
+        presetId,
+        stored: true,
+        preset
+      });
+    }
+  );
+
   app.post<{
     Params: { cameraId: string; presetId: string };
     Body: { name?: unknown; thumbnail?: unknown; coordinates?: unknown };

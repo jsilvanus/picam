@@ -102,6 +102,13 @@ export class PiCamClient {
     });
   }
 
+  async getPreset(
+    cameraId: string,
+    presetId: number
+  ): Promise<{ cameraId: string; presetId: number; stored: boolean; preset: unknown }> {
+    return this.request(`/api/v1/cameras/${cameraId}/presets/${presetId}`);
+  }
+
   async savePreset(
     cameraId: string,
     presetId: number,

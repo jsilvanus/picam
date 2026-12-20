@@ -567,6 +567,10 @@ export class CameraService {
     return this.presetStore.getThumbnailFile(cameraId, presetId);
   }
 
+  getPreset(cameraId: string, presetId: number) {
+    return this.presetStore.getPreset(cameraId, presetId);
+  }
+
   getPresetStore(): PresetStore {
     return this.presetStore;
   }

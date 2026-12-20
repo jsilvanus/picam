@@ -52,6 +52,8 @@ pnpm exec picam zoom cam1 stop
 # Preset management
 pnpm exec picam preset recall cam1 1
 pnpm exec picam preset save cam1 2 "Pulpit"
+pnpm exec picam preset get cam1 1
+pnpm exec picam preset verify cam1 1
 
 # Focus & privacy
 pnpm exec picam focus cam1 auto
