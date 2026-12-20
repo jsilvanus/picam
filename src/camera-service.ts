@@ -16,6 +16,7 @@ import type { ImageSettings, ImageSettingsPatch, StreamSettings, StreamSettingsP
 import { PresetStore } from "./preset-store.js";
 import { PipoePowerCycler, PowerCycleError } from "./power-cycler.js";
 import { HealthTracker, type CameraHealth, type HealthOptions } from "./camera-health.js";
+import type { HealthLog } from "./health-log.js";
 import { CameraContextTracker, type CameraContext } from "./camera-context.js";
 import {
   CameraSettlingTracker,
@@ -64,6 +65,8 @@ export interface CameraServiceOptions {
   settlingTrackerOptions?: SettlingTrackerOptions | undefined;
   /** Automatic PoE cycle of a frozen camera (PICAM_AUTO_CYCLE). Off when unset; needs powerCycler too. */
   autoCycle?: AutoCycleOptions | undefined;
+  /** Persistent size-capped health log (PICAM_HEALTH_LOG_FILE); unset = none. */
+  healthLog?: HealthLog | undefined;
   /** Options for each camera's HealthTracker (e.g. viscaHungAfterMs). */
   healthOptions?: HealthOptions | undefined;
 }
@@ -100,6 +103,7 @@ export class CameraService {
   private healthRounds = 0;
   private readonly autoCycle?: AutoCycleOptions | undefined;
   private readonly healthOptions?: HealthOptions | undefined;
+  private readonly healthLog?: HealthLog | undefined;
   private readonly lastAutoCycle = new Map<string, number>();
   private readonly approvalAsked = new Set<string>();
   /** Cameras that should be blurred; set when blur is turned on, cleared by an explicit off or autofocus. */
@@ -120,6 +124,7 @@ export class CameraService {
     this.powerCycler = options.powerCycler;
     this.autoCycle = options.autoCycle;
     this.healthOptions = options.healthOptions;
+    this.healthLog = options.healthLog;
     this.keepStreams = new Set(options.keepStreams ?? []);
     this.presetStore =
       options.presetStore ??
@@ -425,8 +430,10 @@ export class CameraService {
             changed = tracker.record(await cam.probe());
           } catch (err) {
             this.logger?.warn({ err, camera: id }, "Health probe round failed");
+            this.healthLog?.event(id, "probe-error", { error: err instanceof Error ? err.message : String(err) });
             return;
           }
+          this.healthLog?.round(tracker.get(), Boolean(changed));
           if (changed) {
             const last = changed.transitions[changed.transitions.length - 1];
             this.logger?.warn(
@@ -473,6 +480,7 @@ export class CameraService {
       if (!this.approvalAsked.has(id)) {
         this.approvalAsked.add(id);
         this.logger?.warn({ camera: id }, "Camera frozen during a live broadcast; power-cycle needs approval");
+        this.healthLog?.event(id, "approval-needed");
         const health = this.health.get(id)?.get();
         if (health) this.eventBroker?.emit({ type: "health", data: { ...health, recovery: "approval-needed" } });
       }
@@ -482,9 +490,11 @@ export class CameraService {
     try {
       await this.powerCycle(id, { offMs: opts.offMs ?? 10_000 });
       this.logger?.warn({ camera: id }, "Frozen camera power-cycled automatically");
+      this.healthLog?.event(id, "auto-cycle");
       return "cycled";
     } catch (err) {
       this.logger?.warn({ err, camera: id }, "Automatic power-cycle failed");
+      this.healthLog?.event(id, "auto-cycle-failed", { error: err instanceof Error ? err.message : String(err) });
       return "failed";
     }
   }
@@ -511,6 +521,7 @@ export class CameraService {
     this.cycling.add(id);
     const port = this.powerCycler.portFor(id);
     this.logger?.warn({ camera: id, port, health, force: Boolean(options.force) }, "Power-cycling camera over PoE");
+    this.healthLog?.event(id, "power-cycle", { port, health, force: Boolean(options.force) });
     this.eventBroker?.emit({ type: "camera", data: { id, action: "power:cycle-start" } });
     try {
       const result = await this.powerCycler.cycle(id, options.offMs);
