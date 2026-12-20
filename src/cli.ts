@@ -33,6 +33,7 @@ COMMANDS:
   focus <camId> <auto|manual>   Set focus mode
   privacy <camId> <on|off>      Toggle privacy blur
   context <camId>               Show preset, settled/moving, position, privacy blur and stale flag
+  test <camId>                  Run one read-only liveness test (VISCA, HTTP, RTSP)
   settings <camId>              Show stream settings, exposure and white balance
   settings <camId> set [--vres 1280x720] [--fps N] [--bitrate bps]
                                 Change stream settings (server needs PICAM_ALLOW_SETTINGS_WRITE=1)
@@ -243,6 +244,19 @@ async function run(): Promise<void> {
         const [camId] = subArgs;
         if (!camId) throw new Error("Usage: picam context <camId>");
         console.log(JSON.stringify(await client.getContext(camId), null, 2));
+        break;
+      }
+
+      case "test": {
+        const [camId] = subArgs;
+        if (!camId) throw new Error("Usage: picam test <camId>");
+        const res = await client.testCamera(camId);
+        console.log(json ? JSON.stringify(res, null, 2) : [
+          `Camera ${camId}: ${res.success ? "reachable" : "not reachable"}`,
+          `  VISCA: ${res.probes.visca ? "ok" : "failed"}`,
+          `  HTTP: ${res.probes.http ? "ok" : "failed"}`,
+          `  RTSP: ${res.probes.rtsp ? "ok" : "failed"}`
+        ].join("\n"));
         break;
       }
 

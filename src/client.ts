@@ -200,6 +200,12 @@ export class PiCamClient {
     return this.request(`/api/v1/cameras/${cameraId}/context`);
   }
 
+  async testCamera(cameraId: string): Promise<{ cameraId: string; success: boolean; probes: { visca: boolean; http: boolean; rtsp: boolean } }> {
+    return this.request(`/api/v1/cameras/${cameraId}/test`, {
+      method: "POST"
+    });
+  }
+
   async getSettings(cameraId: string): Promise<{ cameraId: string; stream: StreamSettings; image: ImageSettings; writeAllowed: boolean }> {
     return this.request(`/api/v1/cameras/${cameraId}/settings`);
   }

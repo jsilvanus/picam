@@ -55,6 +55,9 @@ pnpm exec picam preset save cam1 2 "Pulpit"
 pnpm exec picam preset get cam1 1
 pnpm exec picam preset verify cam1 1
 
+# Read-only one-shot camera test
+pnpm exec picam test cam1
+
 # Focus & privacy
 pnpm exec picam focus cam1 auto
 pnpm exec picam privacy cam1 on

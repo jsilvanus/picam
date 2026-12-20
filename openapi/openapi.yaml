@@ -285,6 +285,24 @@ paths:
         '502':
           description: Camera unreachable
 
+  /api/v1/cameras/{cameraId}/test:
+    post:
+      summary: Run a read-only liveness test for one camera
+      operationId: testCamera
+      tags:
+        - Camera Control
+      parameters:
+        - name: cameraId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: VISCA, HTTP and RTSP probe results
+        '404':
+          description: Camera not found
+
   /api/v1/camera/{cameraId}/presets:
     get:
       summary: List camera presets

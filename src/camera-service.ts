@@ -483,6 +483,17 @@ export class CameraService {
     return this.health.get(id)?.get() ?? null;
   }
 
+  async testCamera(id: string) {
+    const cam = this.cameras.get(id);
+    if (!cam) throw new Error(`Camera '${id}' not found`);
+    const probes = await cam.probe();
+    return {
+      cameraId: id,
+      success: probes.visca && probes.http && probes.rtsp,
+      probes
+    };
+  }
+
   /**
    * Ends a pending recall that the settling tracker will never report: the camera was already at the preset
    * (no motion at all), the preset has no stored coordinates, or it stopped somewhere else.
