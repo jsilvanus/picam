@@ -7,3 +7,4 @@ import path from "node:path";
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "picam-test-"));
 process.env["PICAM_PRESETS_FILE"] ??= path.join(dir, "presets.json");
 process.env["PICAM_THUMBNAILS_DIR"] ??= path.join(dir, "thumbnails");
+process.env["PICAM_HEALTH_LOG_FILE"] ??= path.join(dir, "health-log.jsonl");

@@ -30,6 +30,12 @@ export interface AppConfig {
   pitubeUrl?: string | undefined;
   /** VISCA-only failure time before "frozen" (PICAM_VISCA_HUNG_AFTER_MS, default 60000, 0 = off). */
   viscaHungAfterMs: number;
+  /** Persistent health log (PICAM_HEALTH_LOG_FILE, default data/health-log.jsonl, "off" = none). */
+  healthLogFile?: string | undefined;
+  /** Rotation size per file (PICAM_HEALTH_LOG_MAX_BYTES, default 5 MB); 4 rotated files are kept. */
+  healthLogMaxBytes: number;
+  /** Heartbeat line per camera (PICAM_HEALTH_LOG_HEARTBEAT_MS, default 600000). */
+  healthLogHeartbeatMs: number;
   /** Camera id to pipoe port name/number (PICAM_POE_PORTS=cam1=7,cam2=8); default is the camera id. */
   poePorts: Record<string, string>;
   cam1Name: string;
@@ -86,6 +92,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     autoCycleOffMs: Math.min(60_000, Math.max(1_000, Number.parseInt(env["PICAM_AUTO_CYCLE_OFF_MS"] ?? "10000", 10) || 10_000)),
     autoCycleCooldownMs: Math.max(60_000, Number.parseInt(env["PICAM_AUTO_CYCLE_COOLDOWN_MS"] ?? "900000", 10) || 900_000),
     pitubeUrl: env["PICAM_PITUBE_URL"]?.trim() || undefined,
+    healthLogFile: (() => {
+      const v = (env["PICAM_HEALTH_LOG_FILE"] ?? process.env["PICAM_HEALTH_LOG_FILE"] ?? "data/health-log.jsonl").trim();
+      return v === "" || v === "off" ? undefined : v;
+    })(),
+    healthLogMaxBytes: Math.max(65_536, Number.parseInt(env["PICAM_HEALTH_LOG_MAX_BYTES"] ?? "5242880", 10) || 5_242_880),
+    healthLogHeartbeatMs: Math.max(60_000, Number.parseInt(env["PICAM_HEALTH_LOG_HEARTBEAT_MS"] ?? "600000", 10) || 600_000),
     viscaHungAfterMs: Math.max(0, Number.parseInt(env["PICAM_VISCA_HUNG_AFTER_MS"] ?? "60000", 10) || 0),
     poePorts: parsePoePorts(env["PICAM_POE_PORTS"]),
     cam1Name: env["PICAM_CAM1_NAME"] ?? "Camera 1",

@@ -3,6 +3,7 @@ import type { AppConfig } from "./config.js";
 import { CameraEventBroker } from "./events.js";
 import { CameraService } from "./camera-service.js";
 import { PipoePowerCycler } from "./power-cycler.js";
+import { HealthLog } from "./health-log.js";
 import { FreedUdpReceiver } from "./freed-receiver.js";
 import { registerCameraRoutes } from "./camera-routes.js";
 
@@ -55,6 +56,13 @@ export function buildApp(config: AppConfig): BuildAppResult {
       ? new PipoePowerCycler({ baseUrl: config.pipoeUrl, apiKey: config.pipoeApiKey, ports: config.poePorts })
       : undefined,
     healthOptions: { viscaHungAfterMs: config.viscaHungAfterMs },
+    healthLog: config.healthLogFile
+      ? new HealthLog({
+          filePath: config.healthLogFile,
+          maxBytes: config.healthLogMaxBytes,
+          heartbeatMs: config.healthLogHeartbeatMs
+        })
+      : undefined,
     autoCycle: config.autoCycle
       ? {
           offMs: config.autoCycleOffMs,
