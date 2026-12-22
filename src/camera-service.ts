@@ -139,6 +139,8 @@ export class CameraService {
   private readonly lastAutoCycle = new Map<string, number>();
   private readonly autoCycleGuard?: AutoCycleGuard | undefined;
   private readonly approvalAsked = new Set<string>();
+  /** Last automatic-cut decision per camera, for the health view: why picam asked or when it cut. */
+  private readonly autoCycleLast = new Map<string, { cutAt: string | null; pending: { reason: string; at: string } | null }>();
   /** Cameras that should be blurred; set when blur is turned on, cleared by an explicit off or autofocus. */
   private readonly stickyBlur = new Set<string>();
   private readonly blurCameras: Set<string>;
@@ -497,7 +499,11 @@ export class CameraService {
               "Camera health changed"
             );
             this.eventBroker?.emit({ type: "health", data: changed });
-            if (changed.state !== "frozen") this.approvalAsked.delete(id);
+            if (changed.state !== "frozen") {
+              this.approvalAsked.delete(id);
+              const last = this.autoCycleLast.get(id);
+              if (last?.pending) this.autoCycleLast.set(id, { cutAt: last.cutAt, pending: null });
+            }
           }
           this.autoCycleGuard?.observe(id, tracker.get().state);
         })
@@ -568,6 +574,7 @@ export class CameraService {
     this.lastAutoCycle.set(id, now);
     try {
       await this.powerCycle(id, { offMs: opts.offMs ?? 10_000 });
+      this.autoCycleLast.set(id, { cutAt: new Date(now).toISOString(), pending: null });
       this.logger?.warn({ camera: id, cuts: this.autoCycleGuard?.count(id) }, "Frozen camera power-cycled automatically");
       this.healthLog?.event(id, "auto-cycle", { cuts: this.autoCycleGuard?.count(id) });
       return "cycled";
@@ -580,6 +587,9 @@ export class CameraService {
 
   /** Raises the approval-needed event once per freeze of one camera, with the reason. */
   private askApproval(id: string, reason: "live" | "limit" | "wide-outage"): void {
+    const at = new Date((this.autoCycle?.now ?? Date.now)()).toISOString();
+    const prev = this.autoCycleLast.get(id);
+    this.autoCycleLast.set(id, { cutAt: prev?.cutAt ?? null, pending: { reason, at } });
     if (this.approvalAsked.has(id)) return;
     this.approvalAsked.add(id);
     this.logger?.warn({ camera: id, reason }, "Frozen camera: power-cycle needs approval; no automatic cut");
@@ -731,6 +741,24 @@ export class CameraService {
     this.poeCache.set(id, { fetchedAt: now, value });
     if (state) this.activity?.state(id, { poeLink: state.link, poeStatus: state.status, poeOn: state.poeEnabled });
     return value;
+  }
+
+  /** Automatic PoE cut status of one camera for the health view: enabled, cuts counted, last cut, pending reason. */
+  autoCycleStatus(id: string): {
+    enabled: boolean;
+    cuts: number;
+    maxCuts: number | null;
+    lastCutAt: string | null;
+    pending: { reason: string; at: string } | null;
+  } {
+    const last = this.autoCycleLast.get(id);
+    return {
+      enabled: Boolean(this.autoCycle && this.powerCycler),
+      cuts: this.autoCycleGuard?.count(id) ?? 0,
+      maxCuts: this.autoCycleGuard ? this.autoCycleGuard.limit : null,
+      lastCutAt: last?.cutAt ?? null,
+      pending: last?.pending ?? null
+    };
   }
 
   getHealth(id: string): CameraHealth | null {

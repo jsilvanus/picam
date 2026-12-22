@@ -520,13 +520,14 @@ export function registerCameraRoutes(
         error: { code: "CAMERA_NOT_FOUND", message: `Unknown camera ID: ${request.params.cameraId}` }
       });
     }
-    return (
-      cameraService.getHealth(request.params.cameraId) ?? {
-        cameraId: request.params.cameraId,
-        state: "unknown",
-        message: "Health monitor is off (PICAM_HEALTH_INTERVAL_MS=0) or has not run yet"
-      }
-    );
+    const id = request.params.cameraId;
+    const health = cameraService.getHealth(id) ?? {
+      cameraId: id,
+      state: "unknown",
+      message: "Health monitor is off (PICAM_HEALTH_INTERVAL_MS=0) or has not run yet"
+    };
+    // autoCycle: whether picam cuts a frozen camera by itself, how many cuts it counted, and why it asked last.
+    return { ...health, autoCycle: cameraService.autoCycleStatus(id) };
   });
 
   app.post<{ Params: { cameraId: string } }>("/api/v1/cameras/:cameraId/test", async (request, reply) => {

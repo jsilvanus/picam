@@ -60,6 +60,11 @@ export class AutoCycleGuard {
     }
   }
 
+  /** The configured cut limit per camera. */
+  get limit(): number {
+    return this.maxCuts;
+  }
+
   count(cameraId: string): number {
     return this.cuts.get(cameraId) ?? 0;
   }
