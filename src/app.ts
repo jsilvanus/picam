@@ -6,6 +6,8 @@ import { PipoePowerCycler } from "./power-cycler.js";
 import { HealthLog } from "./health-log.js";
 import { FreedUdpReceiver } from "./freed-receiver.js";
 import { registerCameraRoutes } from "./camera-routes.js";
+import { ActivityLog } from "./activity-log.js";
+import { CameraActivityRecorder } from "./camera-activity.js";
 
 export interface BuildAppResult {
   app: FastifyInstance;
@@ -20,10 +22,41 @@ export function buildApp(config: AppConfig): BuildAppResult {
     forceCloseConnections: true,
     logger: {
       level: process.env["NODE_ENV"] === "test" ? "silent" : "info"
-    }
+    },
+    // Routine successful requests are not logged in "quiet" mode (see the onResponse hook below).
+    disableRequestLogging: config.requestLog !== "all"
   });
 
+  if (config.requestLog === "quiet") {
+    // Logs errors, slow requests and state-changing calls only, by route pattern (no query strings).
+    app.addHook("onResponse", async (request, reply) => {
+      const url = request.routeOptions?.url ?? "unmatched";
+      if (url === "/events" || url === "/api/v1/events") return;
+      const ms = reply.elapsedTime;
+      const changing = request.method !== "GET" && request.method !== "HEAD" && request.method !== "OPTIONS";
+      if (reply.statusCode < 400 && ms < config.requestLogSlowMs && !changing) return;
+      request.log.info({ method: request.method, route: url, statusCode: reply.statusCode, ms: Math.round(ms) }, "request");
+    });
+  }
+
   const eventBroker = new CameraEventBroker();
+
+  const activityLog = config.activityLogFile
+    ? new ActivityLog({ filePath: config.activityLogFile, maxBytes: config.activityLogMaxBytes, retentionMs: config.activityLogDays * 24 * 3600 * 1000 })
+    : undefined;
+
+  // Samples are read from the service, which is created below; the sampler runs only after start-up.
+  let cameraServiceRef: CameraService | undefined;
+  const activityRecorder = activityLog
+    ? new CameraActivityRecorder({
+        log: activityLog,
+        intervalMs: config.activityIntervalMs,
+        sample: async () => {
+          const { cameras } = await cameraServiceRef!.activitySample();
+          return { cameras, global: { freed: freedReceiver ? freedReceiver.getStats() : null } };
+        }
+      })
+    : undefined;
 
   const cameraService = new CameraService({
     mode: config.mode,
@@ -56,6 +89,7 @@ export function buildApp(config: AppConfig): BuildAppResult {
       ? new PipoePowerCycler({ baseUrl: config.pipoeUrl, apiKey: config.pipoeApiKey, ports: config.poePorts })
       : undefined,
     healthOptions: { viscaHungAfterMs: config.viscaHungAfterMs },
+    activity: activityRecorder,
     healthLog: config.healthLogFile
       ? new HealthLog({
           filePath: config.healthLogFile,
@@ -82,11 +116,16 @@ export function buildApp(config: AppConfig): BuildAppResult {
       : undefined
   });
 
+  cameraServiceRef = cameraService;
   app.addHook("onReady", async () => {
     await cameraService.init();
     await cameraService.syncStreams();
     // Only real cameras are probed (simulated ones are always alive). 0 turns it off.
     if (config.mode === "production") cameraService.startHealthMonitor(config.healthIntervalMs);
+    if (config.mode === "production") activityRecorder?.start();
+  });
+  app.addHook("onClose", async () => {
+    activityRecorder?.stop();
   });
 
   const freedReceiver =
@@ -121,6 +160,22 @@ export function buildApp(config: AppConfig): BuildAppResult {
   }
 
   registerCameraRoutes(app, cameraService, eventBroker);
+
+  // Camera activity record, newest first. Query: camera=cam1, kind=change|sample|freeze|command|global, since=ISO, limit=N.
+  app.get<{ Querystring: { camera?: string; kind?: string; since?: string; limit?: string } }>("/api/v1/activity", async (request, reply) => {
+    if (!activityLog) return reply.code(404).send({ error: { code: "ACTIVITY_LOG_OFF", message: "PICAM_ACTIVITY_LOG_FILE is off" } });
+    const since = request.query.since ? Date.parse(request.query.since) : undefined;
+    if (request.query.since && !Number.isFinite(since)) {
+      return reply.code(400).send({ error: { code: "BAD_SINCE", message: "since must be an ISO time" } });
+    }
+    const items = activityLog.read({
+      camera: request.query.camera,
+      kind: request.query.kind,
+      since,
+      limit: request.query.limit ? Number.parseInt(request.query.limit, 10) : undefined
+    });
+    return { items, count: items.length };
+  });
   app.get("/api/v1/freed/stats", async () => (freedReceiver ? freedReceiver.getStats() : { listening: false, port: null }));
 
   return { app, cameraService, eventBroker };

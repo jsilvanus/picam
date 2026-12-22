@@ -17,6 +17,27 @@ servers:
         description: Camera service hostname
 
 paths:
+  /api/v1/activity:
+    get:
+      summary: Camera activity record, newest first
+      description: Changes, minute samples, command counts and freeze lines from the activity record (PICAM_ACTIVITY_LOG_FILE). No keys or addresses.
+      parameters:
+        - { name: camera, in: query, schema: { type: string } }
+        - { name: kind, in: query, schema: { type: string, enum: [change, sample, freeze, global, start, stop] } }
+        - { name: since, in: query, schema: { type: string, format: date-time } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 2000, default: 200 } }
+      responses:
+        "200":
+          description: Entries
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { type: object, additionalProperties: true } }
+                  count: { type: integer }
+        "400": { description: since is not an ISO time }
+        "404": { description: Activity record is off }
   /health:
     get:
       summary: Health check
