@@ -28,6 +28,8 @@ COMMANDS:
                                 Configure AVer SmartFrame auto-framing
   power <camId> [on|off]        Show power state, or wake/standby the camera (verified by inquiry)
   power-cycle <camId> [--off-ms N] [--force]
+  activity [camId] [--kind change|sample|freeze|command|global] [--since ISO] [--limit N]
+                                Camera activity record (newest first); --json for raw lines
                                 Cut and restore PoE power through pipoe (for a hung camera; cuts the picture).
                                 Refused while health is ok unless --force
   focus <camId> <auto|manual>   Set focus mode
@@ -196,6 +198,24 @@ async function run(): Promise<void> {
         if (!camId || !mode) throw new Error("Usage: picam smartframe <camId> <enable|disable|trigger>");
         const res = await client.setSmartFrame(camId, mode as SmartFrameMode);
         console.log(json ? JSON.stringify(res, null, 2) : `Camera ${camId} smartframe: ${mode}`);
+        break;
+      }
+
+      case "activity": {
+        const [camId] = subArgs;
+        const opt = (name: string): string | undefined => {
+          const i = args.indexOf(name);
+          return i >= 0 ? args[i + 1] : undefined;
+        };
+        const limitArg = opt("--limit");
+        const res = await client.activity({
+          ...(camId && !camId.startsWith("--") ? { camera: camId } : {}),
+          ...(opt("--kind") ? { kind: opt("--kind") } : {}),
+          ...(opt("--since") ? { since: opt("--since") } : {}),
+          ...(limitArg ? { limit: Number(limitArg) } : {})
+        });
+        if (json) console.log(JSON.stringify(res, null, 2));
+        else for (const item of res.items) console.log(JSON.stringify(item));
         break;
       }
 

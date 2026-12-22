@@ -62,6 +62,17 @@ export class PiCamClient {
     return this.request("/health");
   }
 
+  /** Camera activity record (changes, command counts, minute samples), newest first. */
+  async activity(query: { camera?: string | undefined; kind?: string | undefined; since?: string | undefined; limit?: number | undefined } = {}): Promise<{ items: Array<Record<string, unknown>>; count: number }> {
+    const params = new URLSearchParams();
+    if (query.camera) params.set("camera", query.camera);
+    if (query.kind) params.set("kind", query.kind);
+    if (query.since) params.set("since", query.since);
+    if (query.limit) params.set("limit", String(query.limit));
+    const qs = params.toString();
+    return this.request(`/api/v1/activity${qs ? `?${qs}` : ""}`);
+  }
+
   async listCameras(): Promise<{ items: CameraSnapshot[] }> {
     return this.request("/api/v1/cameras");
   }

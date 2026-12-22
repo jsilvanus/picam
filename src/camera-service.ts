@@ -17,6 +17,14 @@ import { PresetStore } from "./preset-store.js";
 import { PipoePowerCycler, PowerCycleError } from "./power-cycler.js";
 import { HealthTracker, type CameraHealth, type HealthOptions } from "./camera-health.js";
 import type { HealthLog } from "./health-log.js";
+import type { CameraActivityRecorder, CameraActivitySample } from "./camera-activity.js";
+
+/** Service methods that a camera command goes through; each call is counted by the activity recorder. */
+const ACTIVITY_COMMANDS = [
+  "move", "zoom", "recallPreset", "savePreset", "savePresetThumbnail", "resetPreset", "setSmartFrame",
+  "setPower", "setFreed", "setPrivacyBlur", "setFocusMode", "startStream", "stopStream", "powerCycle",
+  "setStreamSettings", "setImageSettings"
+] as const;
 import { AutoCycleGuard } from "./auto-cycle-guard.js";
 import { CameraContextTracker, type CameraContext } from "./camera-context.js";
 import {
@@ -70,6 +78,8 @@ export interface CameraServiceOptions {
   healthLog?: HealthLog | undefined;
   /** Options for each camera's HealthTracker (e.g. viscaHungAfterMs). */
   healthOptions?: HealthOptions | undefined;
+  /** Camera activity recorder (PICAM_ACTIVITY_LOG_FILE); unset = no activity record. */
+  activity?: CameraActivityRecorder | undefined;
 }
 
 export interface AutoCycleOptions {
@@ -111,6 +121,9 @@ export class CameraService {
   private readonly autoCycle?: AutoCycleOptions | undefined;
   private readonly healthOptions?: HealthOptions | undefined;
   private readonly healthLog?: HealthLog | undefined;
+  private readonly activity?: CameraActivityRecorder | undefined;
+  /** FreeD on/off as last set through setFreed (null = not set since start). */
+  private readonly freedKnown = new Map<string, boolean>();
   private readonly lastAutoCycle = new Map<string, number>();
   private readonly autoCycleGuard?: AutoCycleGuard | undefined;
   private readonly approvalAsked = new Set<string>();
@@ -141,6 +154,8 @@ export class CameraService {
       : undefined;
     this.healthOptions = options.healthOptions;
     this.healthLog = options.healthLog;
+    this.activity = options.activity;
+    this.wrapCommands();
     this.keepStreams = new Set(options.keepStreams ?? []);
     this.presetStore =
       options.presetStore ??
@@ -446,7 +461,11 @@ export class CameraService {
           const tracker = this.health.get(id)!;
           let changed: CameraHealth | null;
           try {
-            changed = tracker.record(await cam.probe());
+            const probeStart = Date.now();
+            const probed = await cam.probe();
+            this.activity?.probeDone(id, Date.now() - probeStart);
+            this.noteActivityState(id);
+            changed = tracker.record(probed);
           } catch (err) {
             this.logger?.warn({ err, camera: id }, "Health probe round failed");
             this.healthLog?.event(id, "probe-error", { error: err instanceof Error ? err.message : String(err) });
@@ -454,6 +473,10 @@ export class CameraService {
           }
           changes.set(id, changed);
           this.healthLog?.round(tracker.get(), Boolean(changed));
+          if (changed) {
+            const lastT = changed.transitions[changed.transitions.length - 1];
+            this.activity?.health(id, lastT?.from ?? "", changed.state, { failing: changed.failing, okForMs: lastT?.okForMs ?? null });
+          }
           if (changed) {
             const last = changed.transitions[changed.transitions.length - 1];
             this.logger?.warn(
@@ -604,6 +627,82 @@ export class CameraService {
       this.logger?.warn({ err, camera: id }, "Could not restart the RTMP push");
       return false;
     }
+  }
+
+  /** Wraps the command methods so each call is counted, timed and followed by a state check. Only when recording. */
+  private wrapCommands(): void {
+    const activity = this.activity;
+    if (!activity) return;
+    const self = this as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
+    for (const name of ACTIVITY_COMMANDS) {
+      const original = self[name]!.bind(this);
+      self[name] = async (...args: unknown[]) => {
+        const started = Date.now();
+        const id = String(args[0]);
+        try {
+          const result = await original(...args);
+          activity.command(id, name, { ok: true, ms: Date.now() - started });
+          if (name === "setFreed") this.freedKnown.set(id, Boolean(args[1]));
+          this.noteActivityState(id);
+          return result;
+        } catch (err) {
+          activity.command(id, name, { ok: false, ms: Date.now() - started, error: err instanceof Error ? err.message : String(err) });
+          this.noteActivityState(id);
+          throw err;
+        }
+      };
+    }
+  }
+
+  /** Passes the camera's cached state to the recorder, which writes a change line only when something differs. */
+  private noteActivityState(id: string): void {
+    const cam = this.cameras.get(id);
+    if (!cam || !this.activity) return;
+    const snap = cam.getSnapshot();
+    this.activity.state(id, {
+      streaming: snap.streaming,
+      connection: snap.connection,
+      freedOn: this.freedKnown.get(id) ?? this.freedAuto.has(id)
+    });
+  }
+
+  /**
+   * One minute's view for the activity recorder. Uses cached state and probe results only, plus one MediaMTX
+   * list call (MediaMTX, not the cameras) for publisher and reader counts.
+   */
+  async activitySample(): Promise<{ cameras: CameraActivitySample[] }> {
+    const mtx = new Map<string, { ready: boolean; readers: number }>();
+    let mtxOk = false;
+    if (this.mediaMtxApiUrl) {
+      try {
+        const res = await this.fetchFn(`${this.mediaMtxApiUrl}/v3/paths/list`, { signal: AbortSignal.timeout(3000) });
+        if (res.ok) {
+          const body = (await res.json()) as { items?: Array<{ name?: string; ready?: boolean; readers?: unknown }> };
+          for (const item of body.items ?? []) {
+            if (item.name) mtx.set(item.name, { ready: Boolean(item.ready), readers: Array.isArray(item.readers) ? item.readers.length : 0 });
+          }
+          mtxOk = true;
+        }
+      } catch {
+        mtxOk = false; // the sample then says null for MediaMTX, not "no publisher"
+      }
+    }
+    const cameras: CameraActivitySample[] = [...this.cameras].map(([id, cam]) => {
+      const snap = cam.getSnapshot();
+      const h = this.health.get(id)?.get();
+      return {
+        camera: id,
+        connection: snap.connection,
+        streamTarget: snap.streaming,
+        keepStream: this.keepStreams.has(id),
+        freedOn: this.freedKnown.get(id) ?? this.freedAuto.has(id),
+        health: h?.state ?? null,
+        probes: h?.probes ?? null,
+        probeMs: null,
+        mediamtx: this.mediaMtxApiUrl ? (mtxOk ? (mtx.get(id) ?? { ready: false, readers: 0 }) : null) : null
+      };
+    });
+    return { cameras };
   }
 
   getHealth(id: string): CameraHealth | null {

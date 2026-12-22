@@ -100,6 +100,12 @@ Set via environment variables or a `.env` file:
 | `PICAM_PITUBE_URL` | _(unset)_ | pitube base URL for the live check; unset means the broadcast state is unknown, so auto-cycle only asks |
 | `PICAM_HEALTH_LOG_FILE` | `data/health-log.jsonl` | Persistent health log (JSON lines; `off` = none): a line on every health change (with `okForMs`), on every probe round where a probe fails, a heartbeat per camera, and power-cycle events. Rotated at `PICAM_HEALTH_LOG_MAX_BYTES` (default 5 MB), 4 old files kept, so at most about 25 MB |
 | `PICAM_HEALTH_LOG_HEARTBEAT_MS` | `600000` | Heartbeat line per camera when nothing is wrong |
+| `PICAM_ACTIVITY_LOG_FILE` | `data/camera-activity.jsonl` | Camera activity record (JSON lines; `off` = none), kept apart from the health log. Writes: `change` lines at once (streaming target, FreeD on/off, connection, health; a change to `frozen` also writes a `freeze` line with the last 10 minutes of samples), `sample` per camera each minute (RTMP target and MediaMTX publisher/readers, FreeD, probe results and probe round time, command counts for the minute), `global` (FreeD receiver stats). Append only; no keys or addresses are written |
+| `PICAM_ACTIVITY_LOG_MAX_BYTES` | `4194304` | Rotation size of the activity record; 12 rotated files are kept |
+| `PICAM_ACTIVITY_LOG_DAYS` | `30` | Rotated activity files older than this are deleted |
+| `PICAM_ACTIVITY_INTERVAL_MS` | `60000` | Minute sample interval (min 10000). Samples use cached state and probe results; the only extra call is one MediaMTX path list |
+| `PICAM_REQUEST_LOG` | `quiet` | HTTP request logging. `quiet` logs only errors (4xx/5xx), slow requests and state-changing calls; `all` logs every request, as before |
+| `PICAM_REQUEST_LOG_SLOW_MS` | `1000` | In quiet mode, requests at or above this duration are logged |
 | `PICAM_POE_PORTS` | camera id | pipoe port per camera, e.g. `cam1=7,cam2=8`; without it picam asks pipoe for a port named like the camera (`PIPOE_PORT_NAMES`) |
 | `PICAM_KEEP_STREAMS` | _(empty)_ | Comma list (e.g. `cam1,cam2`). When such a camera is healthy but reports its RTMP push stopped (after a power-cycle, reboot or power cut), picam starts the push again. Checked when health turns ok and every 4th health round; needs the health monitor |
 | `PICAM_RECALL_STILL_MS` | `1500` | A recall to the preset the camera is already at (no motion) counts as landed after the camera is still this long; a recall with no stored coordinates ends as "unknown preset" after twice this. Any recall stops counting as moving after 20 s |

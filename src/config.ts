@@ -36,6 +36,18 @@ export interface AppConfig {
   pitubeUrl?: string | undefined;
   /** VISCA-only failure time before "frozen" (PICAM_VISCA_HUNG_AFTER_MS, default 60000, 0 = off). */
   viscaHungAfterMs: number;
+  /** Camera activity record: changes, command counts, minute samples (PICAM_ACTIVITY_LOG_FILE, default data/camera-activity.jsonl, "off" = none). */
+  activityLogFile?: string | undefined;
+  /** Rotation size of the activity record (PICAM_ACTIVITY_LOG_MAX_BYTES, default 4 MB). */
+  activityLogMaxBytes: number;
+  /** Days of activity record kept (PICAM_ACTIVITY_LOG_DAYS, default 30). */
+  activityLogDays: number;
+  /** Minute sample interval (PICAM_ACTIVITY_INTERVAL_MS, default 60000, min 10000). */
+  activityIntervalMs: number;
+  /** HTTP request logging: "quiet" logs only errors, slow requests and state-changing calls; "all" logs every request (PICAM_REQUEST_LOG, default quiet). */
+  requestLog: "quiet" | "all";
+  /** Requests at or above this duration are logged in quiet mode (PICAM_REQUEST_LOG_SLOW_MS, default 1000). */
+  requestLogSlowMs: number;
   /** Persistent health log (PICAM_HEALTH_LOG_FILE, default data/health-log.jsonl, "off" = none). */
   healthLogFile?: string | undefined;
   /** Rotation size per file (PICAM_HEALTH_LOG_MAX_BYTES, default 5 MB); 4 rotated files are kept. */
@@ -110,6 +122,15 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     })(),
     healthLogMaxBytes: Math.max(65_536, Number.parseInt(env["PICAM_HEALTH_LOG_MAX_BYTES"] ?? "5242880", 10) || 5_242_880),
     healthLogHeartbeatMs: Math.max(60_000, Number.parseInt(env["PICAM_HEALTH_LOG_HEARTBEAT_MS"] ?? "600000", 10) || 600_000),
+    activityLogFile: (() => {
+      const v = (env["PICAM_ACTIVITY_LOG_FILE"] ?? "data/camera-activity.jsonl").trim();
+      return v === "" || v === "off" ? undefined : v;
+    })(),
+    activityLogMaxBytes: Math.max(65_536, Number.parseInt(env["PICAM_ACTIVITY_LOG_MAX_BYTES"] ?? "4194304", 10) || 4_194_304),
+    activityLogDays: Math.max(1, Number.parseInt(env["PICAM_ACTIVITY_LOG_DAYS"] ?? "30", 10) || 30),
+    activityIntervalMs: Math.max(10_000, Number.parseInt(env["PICAM_ACTIVITY_INTERVAL_MS"] ?? "60000", 10) || 60_000),
+    requestLog: env["PICAM_REQUEST_LOG"] === "all" ? "all" : "quiet",
+    requestLogSlowMs: Math.max(0, Number.parseInt(env["PICAM_REQUEST_LOG_SLOW_MS"] ?? "1000", 10) || 1000),
     viscaHungAfterMs: Math.max(0, Number.parseInt(env["PICAM_VISCA_HUNG_AFTER_MS"] ?? "60000", 10) || 0),
     poePorts: parsePoePorts(env["PICAM_POE_PORTS"]),
     cam1Name: env["PICAM_CAM1_NAME"] ?? "Camera 1",
