@@ -93,6 +93,10 @@ Set via environment variables or a `.env` file:
 | `PICAM_VISCA_HUNG_AFTER_MS` | `60000` | VISCA alone failing this long counts as `frozen` (a control hang while video and web stay up); `0` = off |
 | `PICAM_AUTO_CYCLE` | _(off)_ | `1` power-cycles a `frozen` camera over pipoe by itself. Never while pitube reports a live or testing broadcast (or its state is unknown); then it emits a `health` event with `recovery: "approval-needed"` once per freeze |
 | `PICAM_AUTO_CYCLE_OFF_MS` / `PICAM_AUTO_CYCLE_COOLDOWN_MS` | `10000` / `900000` | PoE off time per automatic cycle, and the least time between two automatic cycles of one camera |
+| `PICAM_AUTO_CYCLE_MAX_CUTS` | `2` | Automatic cuts per camera before picam stops and raises `approval-needed` (`reason: "limit"`) instead of cutting again. The count resets only after the camera has been `ok` for `PICAM_AUTO_CYCLE_STABLE_MS` in a row; a camera that flaps never resets it |
+| `PICAM_AUTO_CYCLE_STABLE_MS` | `600000` | Continuous `ok` time that counts as a stable recovery and resets that camera's count |
+| `PICAM_AUTO_CYCLE_STATE_FILE` | `data/auto-cycle-state.json` | Keeps the per-camera cut counts across restarts, so a restart never grants a fresh allowance (`off` = memory only) |
+| — (fixed rule) | | If two or more cameras are `frozen` in the same probe round, picam makes no automatic cut at all and raises `approval-needed` (`reason: "wide-outage"`) for each frozen camera |
 | `PICAM_PITUBE_URL` | _(unset)_ | pitube base URL for the live check; unset means the broadcast state is unknown, so auto-cycle only asks |
 | `PICAM_HEALTH_LOG_FILE` | `data/health-log.jsonl` | Persistent health log (JSON lines; `off` = none): a line on every health change (with `okForMs`), on every probe round where a probe fails, a heartbeat per camera, and power-cycle events. Rotated at `PICAM_HEALTH_LOG_MAX_BYTES` (default 5 MB), 4 old files kept, so at most about 25 MB |
 | `PICAM_HEALTH_LOG_HEARTBEAT_MS` | `600000` | Heartbeat line per camera when nothing is wrong |

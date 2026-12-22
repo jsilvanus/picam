@@ -67,6 +67,9 @@ export function buildApp(config: AppConfig): BuildAppResult {
       ? {
           offMs: config.autoCycleOffMs,
           cooldownMs: config.autoCycleCooldownMs,
+          maxCuts: config.autoCycleMaxCuts,
+          stableMs: config.autoCycleStableMs,
+          stateFilePath: config.autoCycleStateFile,
           isLive: async () => {
             // Without pitube the broadcast state is unknown; treat it as live so picam asks instead of cutting.
             if (!config.pitubeUrl) return true;

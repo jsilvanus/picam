@@ -17,6 +17,7 @@ import { PresetStore } from "./preset-store.js";
 import { PipoePowerCycler, PowerCycleError } from "./power-cycler.js";
 import { HealthTracker, type CameraHealth, type HealthOptions } from "./camera-health.js";
 import type { HealthLog } from "./health-log.js";
+import { AutoCycleGuard } from "./auto-cycle-guard.js";
 import { CameraContextTracker, type CameraContext } from "./camera-context.js";
 import {
   CameraSettlingTracker,
@@ -79,6 +80,12 @@ export interface AutoCycleOptions {
   /** True while a broadcast is live; then picam asks (emits health:approval-needed) instead of cycling. */
   isLive?: () => Promise<boolean>;
   now?: () => number;
+  /** Automatic cuts per camera before picam stops and asks (default 2). */
+  maxCuts?: number | undefined;
+  /** Continuous ok time that counts as a stable recovery and resets the cut count (default 600000 ms). */
+  stableMs?: number | undefined;
+  /** File that keeps the cut counts across restarts; unset = memory only. */
+  stateFilePath?: string | undefined;
 }
 
 function basicAuth(user?: string, password?: string): { user: string; password: string } | undefined {
@@ -105,6 +112,7 @@ export class CameraService {
   private readonly healthOptions?: HealthOptions | undefined;
   private readonly healthLog?: HealthLog | undefined;
   private readonly lastAutoCycle = new Map<string, number>();
+  private readonly autoCycleGuard?: AutoCycleGuard | undefined;
   private readonly approvalAsked = new Set<string>();
   /** Cameras that should be blurred; set when blur is turned on, cleared by an explicit off or autofocus. */
   private readonly stickyBlur = new Set<string>();
@@ -123,6 +131,14 @@ export class CameraService {
     this.fetchFn = options.fetchFn ?? globalThis.fetch;
     this.powerCycler = options.powerCycler;
     this.autoCycle = options.autoCycle;
+    this.autoCycleGuard = options.autoCycle
+      ? new AutoCycleGuard({
+          maxCuts: options.autoCycle.maxCuts,
+          stableMs: options.autoCycle.stableMs,
+          filePath: options.autoCycle.stateFilePath,
+          now: options.autoCycle.now
+        })
+      : undefined;
     this.healthOptions = options.healthOptions;
     this.healthLog = options.healthLog;
     this.keepStreams = new Set(options.keepStreams ?? []);
@@ -422,6 +438,9 @@ export class CameraService {
     if (intervalMs <= 0 || this.healthTimer) return;
     for (const id of this.cameras.keys()) this.health.set(id, new HealthTracker(id, this.healthOptions));
     const round = async (): Promise<void> => {
+      // Phase 1: probe every camera and record the states. Phase 2 needs all of them, to tell one frozen
+      // camera from a wider outage where several are frozen at once.
+      const changes = new Map<string, CameraHealth | null>();
       await Promise.all(
         [...this.cameras].map(async ([id, cam]) => {
           const tracker = this.health.get(id)!;
@@ -433,6 +452,7 @@ export class CameraService {
             this.healthLog?.event(id, "probe-error", { error: err instanceof Error ? err.message : String(err) });
             return;
           }
+          changes.set(id, changed);
           this.healthLog?.round(tracker.get(), Boolean(changed));
           if (changed) {
             const last = changed.transitions[changed.transitions.length - 1];
@@ -443,7 +463,14 @@ export class CameraService {
             this.eventBroker?.emit({ type: "health", data: changed });
             if (changed.state !== "frozen") this.approvalAsked.delete(id);
           }
-          if (tracker.get().state === "frozen") await this.maybeAutoCycle(id);
+          this.autoCycleGuard?.observe(id, tracker.get().state);
+        })
+      );
+      const frozenCount = [...this.health.values()].filter((t) => t.get().state === "frozen").length;
+      await Promise.all(
+        [...changes].map(async ([id, changed]) => {
+          const tracker = this.health.get(id)!;
+          if (tracker.get().state === "frozen") await this.maybeAutoCycle(id, { wideOutage: frozenCount > 1 });
           // After a power-cycle, reboot or power cut the camera comes back without its RTMP push.
           // Check right after it turns ok, then every 4th round.
           if (tracker.get().state === "ok" && (changed?.state === "ok" || this.healthRounds % 4 === 0)) {
@@ -463,10 +490,18 @@ export class CameraService {
    * Never while a broadcast is live; then it emits a health "approval-needed" event once per freeze instead.
    * Returns what it did, for logs and tests.
    */
-  async maybeAutoCycle(id: string): Promise<"off" | "cooldown" | "approval-needed" | "cycled" | "failed"> {
+  async maybeAutoCycle(
+    id: string,
+    mode: { wideOutage?: boolean } = {}
+  ): Promise<"off" | "cooldown" | "approval-needed" | "wide-outage" | "limit-reached" | "cycled" | "failed"> {
     const opts = this.autoCycle;
     if (!opts || !this.powerCycler) return "off";
     const now = (opts.now ?? Date.now)();
+    // Several cameras frozen at once is a wider problem (switch, PoE, network): never cut automatically.
+    if (mode.wideOutage) {
+      this.askApproval(id, "wide-outage");
+      return "wide-outage";
+    }
     const last = this.lastAutoCycle.get(id);
     if (last !== undefined && now - last < (opts.cooldownMs ?? 900_000)) return "cooldown";
     let live = true;
@@ -477,26 +512,44 @@ export class CameraService {
       this.logger?.warn({ err, camera: id }, "Could not read broadcast state; not auto-cycling");
     }
     if (live) {
-      if (!this.approvalAsked.has(id)) {
-        this.approvalAsked.add(id);
-        this.logger?.warn({ camera: id }, "Camera frozen during a live broadcast; power-cycle needs approval");
-        this.healthLog?.event(id, "approval-needed");
-        const health = this.health.get(id)?.get();
-        if (health) this.eventBroker?.emit({ type: "health", data: { ...health, recovery: "approval-needed" } });
-      }
+      this.askApproval(id, "live");
       return "approval-needed";
+    }
+    // The count is saved before the cut, so a restart in the middle cannot give a fresh allowance.
+    if (this.autoCycleGuard) {
+      if (!this.autoCycleGuard.canCut(id)) {
+        this.askApproval(id, "limit");
+        return "limit-reached";
+      }
+      try {
+        this.autoCycleGuard.recordCut(id);
+      } catch (err) {
+        this.logger?.warn({ err, camera: id }, "Could not save the automatic cut count; not auto-cycling");
+        this.healthLog?.event(id, "auto-cycle-failed", { error: err instanceof Error ? err.message : String(err) });
+        return "failed";
+      }
     }
     this.lastAutoCycle.set(id, now);
     try {
       await this.powerCycle(id, { offMs: opts.offMs ?? 10_000 });
-      this.logger?.warn({ camera: id }, "Frozen camera power-cycled automatically");
-      this.healthLog?.event(id, "auto-cycle");
+      this.logger?.warn({ camera: id, cuts: this.autoCycleGuard?.count(id) }, "Frozen camera power-cycled automatically");
+      this.healthLog?.event(id, "auto-cycle", { cuts: this.autoCycleGuard?.count(id) });
       return "cycled";
     } catch (err) {
       this.logger?.warn({ err, camera: id }, "Automatic power-cycle failed");
       this.healthLog?.event(id, "auto-cycle-failed", { error: err instanceof Error ? err.message : String(err) });
       return "failed";
     }
+  }
+
+  /** Raises the approval-needed event once per freeze of one camera, with the reason. */
+  private askApproval(id: string, reason: "live" | "limit" | "wide-outage"): void {
+    if (this.approvalAsked.has(id)) return;
+    this.approvalAsked.add(id);
+    this.logger?.warn({ camera: id, reason }, "Frozen camera: power-cycle needs approval; no automatic cut");
+    this.healthLog?.event(id, "approval-needed", { reason });
+    const health = this.health.get(id)?.get();
+    if (health) this.eventBroker?.emit({ type: "health", data: { ...health, recovery: "approval-needed" } });
   }
 
   /**

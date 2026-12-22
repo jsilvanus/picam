@@ -26,6 +26,12 @@ export interface AppConfig {
   autoCycle: boolean;
   autoCycleOffMs: number;
   autoCycleCooldownMs: number;
+  /** Automatic cuts per camera before picam stops and asks (PICAM_AUTO_CYCLE_MAX_CUTS, default 2). */
+  autoCycleMaxCuts: number;
+  /** Continuous ok time that resets a camera's cut count (PICAM_AUTO_CYCLE_STABLE_MS, default 600000). */
+  autoCycleStableMs: number;
+  /** Where the cut counts are kept across restarts (PICAM_AUTO_CYCLE_STATE_FILE; "off" = memory only). */
+  autoCycleStateFile?: string | undefined;
   /** pitube URL; while it reports a live broadcast, auto-cycle asks instead (PICAM_PITUBE_URL). */
   pitubeUrl?: string | undefined;
   /** VISCA-only failure time before "frozen" (PICAM_VISCA_HUNG_AFTER_MS, default 60000, 0 = off). */
@@ -91,6 +97,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     autoCycle: env["PICAM_AUTO_CYCLE"] === "1" || env["PICAM_AUTO_CYCLE"] === "true",
     autoCycleOffMs: Math.min(60_000, Math.max(1_000, Number.parseInt(env["PICAM_AUTO_CYCLE_OFF_MS"] ?? "10000", 10) || 10_000)),
     autoCycleCooldownMs: Math.max(60_000, Number.parseInt(env["PICAM_AUTO_CYCLE_COOLDOWN_MS"] ?? "900000", 10) || 900_000),
+    autoCycleMaxCuts: Math.max(1, Number.parseInt(env["PICAM_AUTO_CYCLE_MAX_CUTS"] ?? "2", 10) || 2),
+    autoCycleStableMs: Math.max(60_000, Number.parseInt(env["PICAM_AUTO_CYCLE_STABLE_MS"] ?? "600000", 10) || 600_000),
+    autoCycleStateFile: (() => {
+      const v = (env["PICAM_AUTO_CYCLE_STATE_FILE"] ?? "data/auto-cycle-state.json").trim();
+      return v === "" || v === "off" ? undefined : v;
+    })(),
     pitubeUrl: env["PICAM_PITUBE_URL"]?.trim() || undefined,
     healthLogFile: (() => {
       const v = (env["PICAM_HEALTH_LOG_FILE"] ?? process.env["PICAM_HEALTH_LOG_FILE"] ?? "data/health-log.jsonl").trim();
