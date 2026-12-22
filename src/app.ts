@@ -89,6 +89,7 @@ export function buildApp(config: AppConfig): BuildAppResult {
       ? new PipoePowerCycler({ baseUrl: config.pipoeUrl, apiKey: config.pipoeApiKey, ports: config.poePorts })
       : undefined,
     healthOptions: { viscaHungAfterMs: config.viscaHungAfterMs },
+    poeIntervalMs: config.activityPoeIntervalMs,
     activity: activityRecorder,
     healthLog: config.healthLogFile
       ? new HealthLog({
