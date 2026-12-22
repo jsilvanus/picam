@@ -192,3 +192,21 @@ test("auto-cycle: a live broadcast still asks, and the cut count is not used up"
   assert.equal(calls.length, 0);
   await s.close();
 });
+
+test("auto-cycle status: counts, last cut and the reason picam last asked", async () => {
+  const { fetchFn } = fakePipoe();
+  let now = 1_000;
+  const s = serviceWith({ now: () => now, calls: [], fetchFn, maxCuts: 1 });
+  assert.equal(s.autoCycleStatus("cam1").enabled, true);
+  assert.equal(s.autoCycleStatus("cam1").pending, null);
+  assert.equal(await s.maybeAutoCycle("cam1"), "cycled");
+  const after = s.autoCycleStatus("cam1");
+  assert.equal(after.cuts, 1);
+  assert.equal(after.maxCuts, 1);
+  assert.equal(after.lastCutAt, new Date(1_000).toISOString());
+  assert.equal(after.pending, null);
+  now += 1;
+  assert.equal(await s.maybeAutoCycle("cam1"), "limit-reached");
+  assert.equal(s.autoCycleStatus("cam1").pending?.reason, "limit");
+  await s.close();
+});
