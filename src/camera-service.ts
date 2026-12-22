@@ -20,6 +20,14 @@ import type { HealthLog } from "./health-log.js";
 import type { CameraActivityRecorder, CameraActivitySample } from "./camera-activity.js";
 
 /** Service methods that a camera command goes through; each call is counted by the activity recorder. */
+interface PoeReading {
+  powerW: number | null;
+  link: string;
+  status: string;
+  poeEnabled: boolean;
+  at: string;
+}
+
 const ACTIVITY_COMMANDS = [
   "move", "zoom", "recallPreset", "savePreset", "savePresetThumbnail", "resetPreset", "setSmartFrame",
   "setPower", "setFreed", "setPrivacyBlur", "setFocusMode", "startStream", "stopStream", "powerCycle",
@@ -80,6 +88,8 @@ export interface CameraServiceOptions {
   healthOptions?: HealthOptions | undefined;
   /** Camera activity recorder (PICAM_ACTIVITY_LOG_FILE); unset = no activity record. */
   activity?: CameraActivityRecorder | undefined;
+  /** How often pipoe is asked for each camera's PoE port for the activity record (ms, 0 = off). */
+  poeIntervalMs?: number | undefined;
 }
 
 export interface AutoCycleOptions {
@@ -122,6 +132,8 @@ export class CameraService {
   private readonly healthOptions?: HealthOptions | undefined;
   private readonly healthLog?: HealthLog | undefined;
   private readonly activity?: CameraActivityRecorder | undefined;
+  private readonly poeIntervalMs: number;
+  private readonly poeCache = new Map<string, { fetchedAt: number; value: PoeReading | null }>();
   /** FreeD on/off as last set through setFreed (null = not set since start). */
   private readonly freedKnown = new Map<string, boolean>();
   private readonly lastAutoCycle = new Map<string, number>();
@@ -155,6 +167,7 @@ export class CameraService {
     this.healthOptions = options.healthOptions;
     this.healthLog = options.healthLog;
     this.activity = options.activity;
+    this.poeIntervalMs = options.poeIntervalMs ?? 0;
     this.wrapCommands();
     this.keepStreams = new Set(options.keepStreams ?? []);
     this.presetStore =
@@ -687,10 +700,11 @@ export class CameraService {
         mtxOk = false; // the sample then says null for MediaMTX, not "no publisher"
       }
     }
-    const cameras: CameraActivitySample[] = [...this.cameras].map(([id, cam]) => {
+    const cameras: CameraActivitySample[] = [];
+    for (const [id, cam] of this.cameras) {
       const snap = cam.getSnapshot();
       const h = this.health.get(id)?.get();
-      return {
+      cameras.push({
         camera: id,
         connection: snap.connection,
         streamTarget: snap.streaming,
@@ -699,10 +713,24 @@ export class CameraService {
         health: h?.state ?? null,
         probes: h?.probes ?? null,
         probeMs: null,
-        mediamtx: this.mediaMtxApiUrl ? (mtxOk ? (mtx.get(id) ?? { ready: false, readers: 0 }) : null) : null
-      };
-    });
+        mediamtx: this.mediaMtxApiUrl ? (mtxOk ? (mtx.get(id) ?? { ready: false, readers: 0 }) : null) : null,
+        poe: await this.readPoe(id)
+      });
+    }
     return { cameras };
+  }
+
+  /** PoE reading from pipoe at most every poeIntervalMs per camera. Keeps the last good reading when pipoe is silent. */
+  private async readPoe(id: string): Promise<PoeReading | null> {
+    if (!this.powerCycler || this.poeIntervalMs <= 0) return null;
+    const now = Date.now();
+    const cached = this.poeCache.get(id);
+    if (cached && now - cached.fetchedAt < this.poeIntervalMs) return cached.value;
+    const state = await this.powerCycler.portState(id);
+    const value: PoeReading | null = state ? { ...state, at: new Date(now).toISOString() } : (cached?.value ?? null);
+    this.poeCache.set(id, { fetchedAt: now, value });
+    if (state) this.activity?.state(id, { poeLink: state.link, poeStatus: state.status, poeOn: state.poeEnabled });
+    return value;
   }
 
   getHealth(id: string): CameraHealth | null {

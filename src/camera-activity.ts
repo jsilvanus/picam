@@ -16,6 +16,8 @@ export interface CameraActivitySample {
   probeMs: number | null;
   /** MediaMTX view of the RTMP publisher: ready = a publisher is connected, readers = viewers. */
   mediamtx: { ready: boolean; readers: number } | null;
+  /** PoE reading from pipoe, refreshed every few minutes (PICAM_ACTIVITY_POE_INTERVAL_MS). `at` is when it was read. */
+  poe: { powerW: number | null; link: string; status: string; poeEnabled: boolean; at: string } | null;
 }
 
 export interface CameraActivityOptions {
@@ -163,6 +165,7 @@ export class CameraActivityRecorder {
           probes: s.probes,
           probeMs: this.probeMs.get(s.camera) ?? s.probeMs,
           mediamtx: s.mediamtx,
+          poe: s.poe,
           commands: this.commandSummary(s.camera)
         };
         this.log.append(line);

@@ -42,6 +42,8 @@ export interface AppConfig {
   activityLogMaxBytes: number;
   /** Days of activity record kept (PICAM_ACTIVITY_LOG_DAYS, default 30). */
   activityLogDays: number;
+  /** PoE reading per camera from pipoe for the activity record (PICAM_ACTIVITY_POE_INTERVAL_MS, default 300000, min 60000, 0 = off). */
+  activityPoeIntervalMs: number;
   /** Minute sample interval (PICAM_ACTIVITY_INTERVAL_MS, default 60000, min 10000). */
   activityIntervalMs: number;
   /** HTTP request logging: "quiet" logs only errors, slow requests and state-changing calls; "all" logs every request (PICAM_REQUEST_LOG, default quiet). */
@@ -128,6 +130,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     })(),
     activityLogMaxBytes: Math.max(65_536, Number.parseInt(env["PICAM_ACTIVITY_LOG_MAX_BYTES"] ?? "4194304", 10) || 4_194_304),
     activityLogDays: Math.max(1, Number.parseInt(env["PICAM_ACTIVITY_LOG_DAYS"] ?? "30", 10) || 30),
+    activityPoeIntervalMs: (() => {
+      const n = Number.parseInt(env["PICAM_ACTIVITY_POE_INTERVAL_MS"] ?? "300000", 10);
+      if (n === 0) return 0;
+      return Math.max(60_000, Number.isNaN(n) ? 300_000 : n);
+    })(),
     activityIntervalMs: Math.max(10_000, Number.parseInt(env["PICAM_ACTIVITY_INTERVAL_MS"] ?? "60000", 10) || 60_000),
     requestLog: env["PICAM_REQUEST_LOG"] === "all" ? "all" : "quiet",
     requestLogSlowMs: Math.max(0, Number.parseInt(env["PICAM_REQUEST_LOG_SLOW_MS"] ?? "1000", 10) || 1000),

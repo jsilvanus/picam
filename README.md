@@ -103,6 +103,7 @@ Set via environment variables or a `.env` file:
 | `PICAM_ACTIVITY_LOG_FILE` | `data/camera-activity.jsonl` | Camera activity record (JSON lines; `off` = none), kept apart from the health log. Writes: `change` lines at once (streaming target, FreeD on/off, connection, health; a change to `frozen` also writes a `freeze` line with the last 10 minutes of samples), `sample` per camera each minute (RTMP target and MediaMTX publisher/readers, FreeD, probe results and probe round time, command counts for the minute), `global` (FreeD receiver stats). Append only; no keys or addresses are written |
 | `PICAM_ACTIVITY_LOG_MAX_BYTES` | `4194304` | Rotation size of the activity record; 12 rotated files are kept |
 | `PICAM_ACTIVITY_LOG_DAYS` | `30` | Rotated activity files older than this are deleted |
+| `PICAM_ACTIVITY_POE_INTERVAL_MS` | `300000` | PoE reading per camera from pipoe (`powerW`, `link`, `status`), at most this often (min 60000, `0` = off) |
 | `PICAM_ACTIVITY_INTERVAL_MS` | `60000` | Minute sample interval (min 10000). Samples use cached state and probe results; the only extra call is one MediaMTX path list |
 | `PICAM_REQUEST_LOG` | `quiet` | HTTP request logging. `quiet` logs only errors (4xx/5xx), slow requests and state-changing calls; `all` logs every request, as before |
 | `PICAM_REQUEST_LOG_SLOW_MS` | `1000` | In quiet mode, requests at or above this duration are logged |

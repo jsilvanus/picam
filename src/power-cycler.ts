@@ -38,6 +38,29 @@ export class PipoePowerCycler {
     return this.options.ports?.[cameraId] ?? cameraId;
   }
 
+  /** One port's reading from pipoe (GET /api/v1/poe/ports/:port). Null when pipoe does not answer. Read-only. */
+  async portState(cameraId: string): Promise<{ powerW: number | null; link: string; status: string; poeEnabled: boolean } | null> {
+    const port = this.portFor(cameraId);
+    const headers: Record<string, string> = {};
+    if (this.options.apiKey) headers["authorization"] = `Bearer ${this.options.apiKey}`;
+    try {
+      const res = await this.fetchFn(`${this.baseUrl}/api/v1/poe/ports/${encodeURIComponent(port)}`, {
+        headers,
+        signal: AbortSignal.timeout(5_000)
+      });
+      if (!res.ok) return null;
+      const b = (await res.json()) as { powerW?: unknown; link?: unknown; status?: unknown; poeEnabled?: unknown };
+      return {
+        powerW: typeof b.powerW === "number" ? b.powerW : null,
+        link: typeof b.link === "string" ? b.link : "unknown",
+        status: typeof b.status === "string" ? b.status : "unknown",
+        poeEnabled: b.poeEnabled === true
+      };
+    } catch {
+      return null;
+    }
+  }
+
   /** Returns pipoe's port state after the cycle. Throws PowerCycleError with pipoe's message on failure. */
   async cycle(cameraId: string, offMs?: number): Promise<unknown> {
     const port = this.portFor(cameraId);
