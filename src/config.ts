@@ -1,6 +1,9 @@
 import { parsePoePorts } from "./power-cycler.js";
+import { readAccessConfig, type AccessConfig } from "./access.js";
 export interface AppConfig {
   host: string;
+  /** Access levels: enforcement mode and one key per level (docs/access-levels). */
+  access: AccessConfig;
   port: number;
   mode: "simulation" | "production";
   nearLimitM: number;
@@ -91,6 +94,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
 
   return {
     host,
+    access: readAccessConfig(env, "PICAM"),
     port: Number.isNaN(port) ? 3102 : port,
     mode,
     nearLimitM: Number.isNaN(nearLimitM) ? 5.0 : nearLimitM,
