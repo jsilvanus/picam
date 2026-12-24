@@ -4,6 +4,7 @@ import { CameraEventBroker } from "./events.js";
 import { CameraService } from "./camera-service.js";
 import { PipoePowerCycler } from "./power-cycler.js";
 import { HealthLog } from "./health-log.js";
+import { readOnAir } from "./on-air.js";
 import { FreedUdpReceiver } from "./freed-receiver.js";
 import { registerCameraRoutes } from "./camera-routes.js";
 import { ActivityLog } from "./activity-log.js";
@@ -107,12 +108,19 @@ export function buildApp(config: AppConfig): BuildAppResult {
           stableMs: config.autoCycleStableMs,
           stateFilePath: config.autoCycleStateFile,
           isLive: async () => {
-            // Without pitube the broadcast state is unknown; treat it as live so picam asks instead of cutting.
-            if (!config.pitubeUrl) return true;
+            // Without pitube the broadcast state is unknown: throwing makes picam ask instead of cutting.
+            if (!config.pitubeUrl) throw new Error("PICAM_PITUBE_URL is not set: broadcast state unknown");
             const res = await fetch(`${config.pitubeUrl.replace(/\/+$/, "")}/api/v1/status`, { signal: AbortSignal.timeout(3000) });
             if (!res.ok) throw new Error(`pitube status HTTP ${res.status}`);
             const body = (await res.json()) as { level?: string; state?: string };
             return body.level === "live" || body.level === "testing" || body.state === "live";
+          },
+          // During a live broadcast a frozen camera is cut only when pigateway's ATEM state says it is off air.
+          onAirCheck: async (cameraId: string) => {
+            const input = cameraId === "cam1" ? config.atemInputs.cam1 : cameraId === "cam2" ? config.atemInputs.cam2 : undefined;
+            // No input set for this camera: unknown, so the automatic cut stays off for it.
+            if (input === undefined) return "unknown";
+            return readOnAir(config.pigatewayUrl, input);
           }
         }
       : undefined

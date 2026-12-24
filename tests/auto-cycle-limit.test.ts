@@ -45,7 +45,8 @@ function serviceWith(opts: {
       now: opts.now,
       maxCuts: opts.maxCuts,
       stableMs: opts.stableMs ?? 600_000,
-      stateFilePath: opts.stateFilePath
+      stateFilePath: opts.stateFilePath,
+      coincidenceMs: 0
     }
   });
 }
