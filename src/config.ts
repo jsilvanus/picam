@@ -37,8 +37,11 @@ export interface AppConfig {
   autoCycleStateFile?: string | undefined;
   /** pitube URL; while it reports a live broadcast, auto-cycle asks instead (PICAM_PITUBE_URL). */
   pitubeUrl?: string | undefined;
-  /** ATEM input number of each camera, for the on-air check of an automatic cut (PICAM_ATEM_INPUT_CAM1/CAM2, default 1 and 2). */
-  atemInputs: { cam1: number; cam2: number };
+  /**
+   * ATEM input number of each camera, for the on-air check of an automatic cut (PICAM_ATEM_INPUT_CAM1/CAM2).
+   * No default: a camera without its input set is never cut automatically during a live broadcast.
+   */
+  atemInputs: { cam1?: number | undefined; cam2?: number | undefined };
   /** VISCA-only failure time before "frozen" (PICAM_VISCA_HUNG_AFTER_MS, default 60000, 0 = off). */
   viscaHungAfterMs: number;
   /** Camera activity record: changes, command counts, minute samples (PICAM_ACTIVITY_LOG_FILE, default data/camera-activity.jsonl, "off" = none). */
@@ -125,8 +128,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     })(),
     pitubeUrl: env["PICAM_PITUBE_URL"]?.trim() || undefined,
     atemInputs: {
-      cam1: Math.max(1, Number.parseInt(env["PICAM_ATEM_INPUT_CAM1"] ?? "1", 10) || 1),
-      cam2: Math.max(1, Number.parseInt(env["PICAM_ATEM_INPUT_CAM2"] ?? "2", 10) || 2)
+      cam1: parseAtemInput(env["PICAM_ATEM_INPUT_CAM1"]),
+      cam2: parseAtemInput(env["PICAM_ATEM_INPUT_CAM2"])
     },
     healthLogFile: (() => {
       const v = (env["PICAM_HEALTH_LOG_FILE"] ?? process.env["PICAM_HEALTH_LOG_FILE"] ?? "data/health-log.jsonl").trim();
@@ -180,4 +183,10 @@ function parseFreedTarget(value: string | undefined): { addr: string; port: numb
 function parseUdpPort(value: string | undefined): number | undefined {
   const n = Number.parseInt(value?.trim() ?? "", 10);
   return Number.isInteger(n) && n >= 0 && n < 65536 ? n : undefined;
+}
+
+/** An ATEM input number from an env value; unset or invalid = undefined (the camera's automatic cut stays off). */
+function parseAtemInput(raw: string | undefined): number | undefined {
+  const n = Number.parseInt(raw ?? "", 10);
+  return Number.isInteger(n) && n >= 1 && n <= 40 ? n : undefined;
 }

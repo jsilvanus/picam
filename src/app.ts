@@ -118,6 +118,7 @@ export function buildApp(config: AppConfig): BuildAppResult {
           // During a live broadcast a frozen camera is cut only when pigateway's ATEM state says it is off air.
           onAirCheck: async (cameraId: string) => {
             const input = cameraId === "cam1" ? config.atemInputs.cam1 : cameraId === "cam2" ? config.atemInputs.cam2 : undefined;
+            // No input set for this camera: unknown, so the automatic cut stays off for it.
             if (input === undefined) return "unknown";
             return readOnAir(config.pigatewayUrl, input);
           }
