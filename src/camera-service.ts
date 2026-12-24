@@ -97,8 +97,18 @@ export interface AutoCycleOptions {
   offMs?: number;
   /** Least time between two automatic cycles of one camera (default 900000 ms = 15 min). */
   cooldownMs?: number;
-  /** True while a broadcast is live; then picam asks (emits health:approval-needed) instead of cycling. */
+  /**
+   * True while a broadcast is live. Throwing means the broadcast state is unknown: picam asks.
+   * While live, a frozen camera is cut only when onAirCheck says "off-air" (checked before and right before the cut).
+   */
   isLive?: () => Promise<boolean>;
+  /** On-air state of one camera's ATEM input. Missing or "unknown" = on air: picam asks. */
+  onAirCheck?: (cameraId: string) => Promise<"off-air" | "on-air" | "unknown">;
+  /**
+   * Window for "two cameras froze together" (ms, default 60000). A camera's cut waits this long after its freeze
+   * began, and it counts as a wider outage if another camera was frozen within this window of it. 0 = no wait.
+   */
+  coincidenceMs?: number;
   now?: () => number;
   /** Automatic cuts per camera before picam stops and asks (default 2). */
   maxCuts?: number | undefined;
@@ -139,6 +149,10 @@ export class CameraService {
   private readonly lastAutoCycle = new Map<string, number>();
   private readonly autoCycleGuard?: AutoCycleGuard | undefined;
   private readonly approvalAsked = new Set<string>();
+  /** When each camera entered "frozen" (clock time); removed when it leaves frozen. */
+  private readonly frozenSince = new Map<string, number>();
+  /** When each camera last entered "frozen", kept after recovery; used to spot two freezes close together. */
+  private readonly lastFrozenAt = new Map<string, number>();
   /** Last automatic-cut decision per camera, for the health view: why picam asked or when it cut. */
   private readonly autoCycleLast = new Map<string, { cutAt: string | null; pending: { reason: string; at: string } | null }>();
   /** Cameras that should be blurred; set when blur is turned on, cleared by an explicit off or autofocus. */
@@ -487,6 +501,11 @@ export class CameraService {
             return;
           }
           changes.set(id, changed);
+          if (changed?.state === "frozen") {
+            this.frozenSince.set(id, this.clock());
+            this.lastFrozenAt.set(id, this.clock());
+          }
+          if (tracker.get().state !== "frozen") this.frozenSince.delete(id);
           this.healthLog?.round(tracker.get(), Boolean(changed));
           if (changed) {
             const lastT = changed.transitions[changed.transitions.length - 1];
@@ -508,11 +527,10 @@ export class CameraService {
           this.autoCycleGuard?.observe(id, tracker.get().state);
         })
       );
-      const frozenCount = [...this.health.values()].filter((t) => t.get().state === "frozen").length;
       await Promise.all(
         [...changes].map(async ([id, changed]) => {
           const tracker = this.health.get(id)!;
-          if (tracker.get().state === "frozen") await this.maybeAutoCycle(id, { wideOutage: frozenCount > 1 });
+          if (tracker.get().state === "frozen") await this.maybeAutoCycle(id, { wideOutage: this.isWideOutage(id) });
           // After a power-cycle, reboot or power cut the camera comes back without its RTMP push.
           // Check right after it turns ok, then every 4th round.
           if (tracker.get().state === "ok" && (changed?.state === "ok" || this.healthRounds % 4 === 0)) {
@@ -535,7 +553,7 @@ export class CameraService {
   async maybeAutoCycle(
     id: string,
     mode: { wideOutage?: boolean } = {}
-  ): Promise<"off" | "cooldown" | "approval-needed" | "wide-outage" | "limit-reached" | "cycled" | "failed"> {
+  ): Promise<"off" | "cooldown" | "hold" | "approval-needed" | "wide-outage" | "limit-reached" | "cycled" | "failed"> {
     const opts = this.autoCycle;
     if (!opts || !this.powerCycler) return "off";
     const now = (opts.now ?? Date.now)();
@@ -544,24 +562,46 @@ export class CameraService {
       this.askApproval(id, "wide-outage");
       return "wide-outage";
     }
+    // A fresh freeze waits its coincidence window, so a second camera freezing a few seconds later is still seen.
+    const since = this.frozenSince.get(id);
+    if (since !== undefined && this.coincidenceWindow() > 0 && now - since < this.coincidenceWindow()) return "hold";
     const last = this.lastAutoCycle.get(id);
     if (last !== undefined && now - last < (opts.cooldownMs ?? 900_000)) return "cooldown";
-    let live = true;
-    try {
-      live = opts.isLive ? await opts.isLive() : false;
-    } catch (err) {
-      // Unknown broadcast state counts as live: never cut a picture that might be on air.
-      this.logger?.warn({ err, camera: id }, "Could not read broadcast state; not auto-cycling");
+    // "live" = pitube says live; "unknown" = pitube could not say (asks, as for live); "not-live" = cut as before.
+    let broadcast: "live" | "not-live" | "unknown" = "not-live";
+    if (opts.isLive) {
+      try {
+        broadcast = (await opts.isLive()) ? "live" : "not-live";
+      } catch (err) {
+        // Unknown broadcast state counts as live: never cut a picture that might be on air.
+        broadcast = "unknown";
+        this.logger?.warn({ err, camera: id }, "Could not read broadcast state; not auto-cycling");
+      }
     }
-    if (live) {
+    if (broadcast === "unknown") {
       this.askApproval(id, "live");
       return "approval-needed";
+    }
+    if (broadcast === "live") {
+      const air = await this.onAirState(id);
+      if (air !== "off-air") {
+        this.askApproval(id, air === "on-air" ? "on-air" : "live");
+        return "approval-needed";
+      }
     }
     // The count is saved before the cut, so a restart in the middle cannot give a fresh allowance.
     if (this.autoCycleGuard) {
       if (!this.autoCycleGuard.canCut(id)) {
         this.askApproval(id, "limit");
         return "limit-reached";
+      }
+      if (broadcast === "live") {
+        // Check again right before the cut: the picture may have gone on air since the first check.
+        const air = await this.onAirState(id);
+        if (air !== "off-air") {
+          this.askApproval(id, air === "on-air" ? "on-air" : "live");
+          return "approval-needed";
+        }
       }
       try {
         this.autoCycleGuard.recordCut(id);
@@ -585,8 +625,43 @@ export class CameraService {
     }
   }
 
+  private clock(): number {
+    return (this.autoCycle?.now ?? Date.now)();
+  }
+
+  private coincidenceWindow(): number {
+    return Math.max(0, this.autoCycle?.coincidenceMs ?? 60_000);
+  }
+
+  /**
+   * True when another camera is frozen now, or was frozen within the coincidence window of this camera's freeze
+   * (before or after it). Freezes seconds apart in different probe rounds are still seen as one wider outage.
+   */
+  private isWideOutage(id: string): boolean {
+    const since = this.frozenSince.get(id) ?? this.clock();
+    const window = this.coincidenceWindow();
+    for (const [other, at] of this.lastFrozenAt) {
+      if (other === id) continue;
+      if (this.health.get(other)?.get().state === "frozen") return true;
+      if (at >= since - window) return true;
+    }
+    return false;
+  }
+
+  /** On-air state from the check the host gave; any missing or failing check is "unknown" (treated as on air). */
+  private async onAirState(id: string): Promise<"off-air" | "on-air" | "unknown"> {
+    const check = this.autoCycle?.onAirCheck;
+    if (!check) return "unknown";
+    try {
+      return await check(id);
+    } catch (err) {
+      this.logger?.warn({ err, camera: id }, "Could not read on-air state; treating as on air");
+      return "unknown";
+    }
+  }
+
   /** Raises the approval-needed event once per freeze of one camera, with the reason. */
-  private askApproval(id: string, reason: "live" | "limit" | "wide-outage"): void {
+  private askApproval(id: string, reason: "live" | "on-air" | "limit" | "wide-outage"): void {
     const at = new Date((this.autoCycle?.now ?? Date.now)()).toISOString();
     const prev = this.autoCycleLast.get(id);
     this.autoCycleLast.set(id, { cutAt: prev?.cutAt ?? null, pending: { reason, at } });

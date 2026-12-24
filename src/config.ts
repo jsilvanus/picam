@@ -37,6 +37,8 @@ export interface AppConfig {
   autoCycleStateFile?: string | undefined;
   /** pitube URL; while it reports a live broadcast, auto-cycle asks instead (PICAM_PITUBE_URL). */
   pitubeUrl?: string | undefined;
+  /** ATEM input number of each camera, for the on-air check of an automatic cut (PICAM_ATEM_INPUT_CAM1/CAM2, default 1 and 2). */
+  atemInputs: { cam1: number; cam2: number };
   /** VISCA-only failure time before "frozen" (PICAM_VISCA_HUNG_AFTER_MS, default 60000, 0 = off). */
   viscaHungAfterMs: number;
   /** Camera activity record: changes, command counts, minute samples (PICAM_ACTIVITY_LOG_FILE, default data/camera-activity.jsonl, "off" = none). */
@@ -122,6 +124,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       return v === "" || v === "off" ? undefined : v;
     })(),
     pitubeUrl: env["PICAM_PITUBE_URL"]?.trim() || undefined,
+    atemInputs: {
+      cam1: Math.max(1, Number.parseInt(env["PICAM_ATEM_INPUT_CAM1"] ?? "1", 10) || 1),
+      cam2: Math.max(1, Number.parseInt(env["PICAM_ATEM_INPUT_CAM2"] ?? "2", 10) || 2)
+    },
     healthLogFile: (() => {
       const v = (env["PICAM_HEALTH_LOG_FILE"] ?? process.env["PICAM_HEALTH_LOG_FILE"] ?? "data/health-log.jsonl").trim();
       return v === "" || v === "off" ? undefined : v;
