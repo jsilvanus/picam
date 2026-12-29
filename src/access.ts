@@ -110,6 +110,7 @@ export const ROUTE_LEVELS: Readonly<Record<string, AccessLevel>> = {
   "POST /api/v1/cameras/:cameraId/defocus": "operate",
   "POST /api/v1/cameras/:cameraId/stream/start": "operate",
   "POST /api/v1/cameras/:cameraId/stream/stop": "operate",
+  "GET /api/v1/cameras/:cameraId/stream/state": "view",
   "POST /api/v1/cameras/:cameraId/test": "operate",
   "POST /api/v1/cameras/:cameraId/telemetry": "operate",
 
@@ -122,6 +123,9 @@ export const ROUTE_LEVELS: Readonly<Record<string, AccessLevel>> = {
   "POST /api/v1/cameras/:cameraId/power": "setup",
   "POST /api/v1/cameras/:cameraId/power-cycle": "setup",
   "POST /api/v1/cameras/:cameraId/freed": "setup",
+  // FreeD on and off as the RTMP commands: a live action, so operate.
+  "POST /api/v1/cameras/:cameraId/freed/on": "operate",
+  "POST /api/v1/cameras/:cameraId/freed/off": "operate",
 };
 
 /** Routes that answer without a token (health checks only). */
