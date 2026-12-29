@@ -87,6 +87,7 @@ export function buildApp(config: AppConfig): BuildAppResult {
     presetsFilePath: config.presetsFilePath,
     thumbnailsDir: config.thumbnailsDir,
     keepStreams: config.keepStreams,
+    streamIntentFilePath: config.streamIntentFilePath,
     powerCycler: config.pipoeUrl
       ? new PipoePowerCycler({ baseUrl: config.pipoeUrl, apiKey: config.pipoeApiKey, ports: config.poePorts })
       : undefined,

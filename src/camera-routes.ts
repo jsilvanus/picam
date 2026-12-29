@@ -3,7 +3,7 @@ import { isIPv4 } from "node:net";
 import type { FastifyInstance } from "fastify";
 import { CameraCgiError } from "./camera-adapter.js";
 import { PowerCycleError } from "./power-cycler.js";
-import type { CameraService } from "./camera-service.js";
+import { type CameraService, FreedTargetMissingError } from "./camera-service.js";
 import type { CameraEventBroker } from "./events.js";
 import type { PanTiltDirection, SmartFrameMode, ZoomAction } from "./visca-protocol.js";
 
@@ -770,4 +770,37 @@ export function registerCameraRoutes(
       });
     }
   );
+
+  /** The stream as the camera reports it now, with the stop and FreeD intent picam keeps. */
+  app.get<{ Params: { cameraId: string } }>("/api/v1/cameras/:cameraId/stream/state", async (request, reply) => {
+    const cameraId = request.params.cameraId;
+    if (!cameraService.get(cameraId)) {
+      return reply.code(404).send({ error: { code: "CAMERA_NOT_FOUND", message: `Unknown camera ID: ${cameraId}` } });
+    }
+    try {
+      const state = await cameraService.readStreamState(cameraId);
+      return reply.code(200).send({ cameraId, ...state });
+    } catch (err) {
+      return sendCameraCgiError(reply, err);
+    }
+  });
+
+  // FreeD on and off as their own commands: they do not start or stop the RTMP push.
+  for (const [suffix, enabled] of [["on", true], ["off", false]] as const) {
+    app.post<{ Params: { cameraId: string } }>(`/api/v1/cameras/:cameraId/freed/${suffix}`, async (request, reply) => {
+      const cameraId = request.params.cameraId;
+      if (!cameraService.get(cameraId)) {
+        return reply.code(404).send({ error: { code: "CAMERA_NOT_FOUND", message: `Unknown camera ID: ${cameraId}` } });
+      }
+      try {
+        const freed = await cameraService.switchFreed(cameraId, enabled);
+        return reply.code(200).send({ cameraId, freed });
+      } catch (err) {
+        if (err instanceof FreedTargetMissingError) {
+          return reply.code(409).send({ error: { code: "FREED_TARGET_MISSING", message: err.message } });
+        }
+        return sendCameraCgiError(reply, err);
+      }
+    });
+  }
 }

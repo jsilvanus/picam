@@ -1,5 +1,6 @@
 import type { FastifyBaseLogger } from "fastify";
 import type { CameraEventBroker } from "./events.js";
+import { StreamIntent } from "./stream-intent.js";
 import {
   type CameraAdapter,
   type CameraPreset,
@@ -76,6 +77,8 @@ export interface CameraServiceOptions {
   fetchFn?: typeof fetch | undefined;
   /** Cameras whose RTMP push picam restarts when the camera is healthy but not pushing (PICAM_KEEP_STREAMS). */
   keepStreams?: string[] | undefined;
+  /** JSON file for stop/start and FreeD intent across restarts (PICAM_STREAM_STATE_FILE). Unset = memory only. */
+  streamIntentFilePath?: string | undefined;
   /** Hard power-cycle through pipoe; unset = not available. */
   powerCycler?: PipoePowerCycler | undefined;
   presetStore?: PresetStore | undefined;
@@ -122,6 +125,14 @@ function basicAuth(user?: string, password?: string): { user: string; password: 
   return user && password ? { user, password } : undefined;
 }
 
+/** FreeD on was asked for, but no target is configured (PICAM_FREED_TARGET). */
+export class FreedTargetMissingError extends Error {
+  constructor() {
+    super("FreeD target is not configured (PICAM_FREED_TARGET)");
+    this.name = "FreedTargetMissingError";
+  }
+}
+
 export class CameraService {
   private readonly cameras = new Map<string, CameraAdapter>();
   private readonly eventBroker?: CameraEventBroker | undefined;
@@ -137,6 +148,8 @@ export class CameraService {
   private readonly powerCycler?: PipoePowerCycler | undefined;
   private readonly cycling = new Set<string>();
   private readonly keepStreams: Set<string>;
+  /** What people asked for last (stop, FreeD), kept across restarts. */
+  private readonly streamIntent: StreamIntent;
   private healthRounds = 0;
   private readonly autoCycle?: AutoCycleOptions | undefined;
   private readonly healthOptions?: HealthOptions | undefined;
@@ -186,6 +199,7 @@ export class CameraService {
     this.poeIntervalMs = options.poeIntervalMs ?? 0;
     this.wrapCommands();
     this.keepStreams = new Set(options.keepStreams ?? []);
+    this.streamIntent = new StreamIntent({ filePath: options.streamIntentFilePath });
     this.presetStore =
       options.presetStore ??
       new PresetStore({
@@ -716,10 +730,14 @@ export class CameraService {
   async keepStream(id: string): Promise<boolean> {
     const cam = this.cameras.get(id);
     if (!cam || !this.keepStreams.has(id) || this.cycling.has(id)) return false;
+    // Someone pressed OFF: leave the camera off until someone presses ON.
+    if (this.streamIntent.isUserStopped(id)) return false;
     try {
       if ((await cam.getRtmpState()) !== "stopped") return false;
       this.logger?.warn({ camera: id }, "RTMP push is stopped; restarting it (PICAM_KEEP_STREAMS)");
-      await this.startStream(id);
+      await cam.startStream();
+      this.eventBroker?.emit({ type: "camera", data: { id, action: "stream:start", streaming: true } });
+      await this.restoreFreed(id);
       return true;
     } catch (err) {
       this.logger?.warn({ err, camera: id }, "Could not restart the RTMP push");
@@ -760,7 +778,7 @@ export class CameraService {
     this.activity.state(id, {
       streaming: snap.streaming,
       connection: snap.connection,
-      freedOn: this.freedKnown.get(id) ?? this.freedAuto.has(id)
+      freedOn: this.freedKnown.get(id) ?? this.streamIntent.getFreedOn(id) ?? false
     });
   }
 
@@ -794,7 +812,7 @@ export class CameraService {
         connection: snap.connection,
         streamTarget: snap.streaming,
         keepStream: this.keepStreams.has(id),
-        freedOn: this.freedKnown.get(id) ?? this.freedAuto.has(id),
+        freedOn: this.freedKnown.get(id) ?? this.streamIntent.getFreedOn(id) ?? false,
         health: h?.state ?? null,
         probes: h?.probes ?? null,
         probeMs: null,
@@ -1004,6 +1022,31 @@ export class CameraService {
     return cam.getFreed();
   }
 
+  /**
+   * The stream as the camera reports it (read now, not the flag picam keeps), with what people asked for.
+   * `streaming` is null when the camera does not answer with a recognised state.
+   */
+  async readStreamState(id: string): Promise<{ state: string; streaming: boolean | null; userStopped: boolean; freedOn: boolean | null }> {
+    const cam = this.requireCamera(id);
+    const rtmp = await cam.getRtmpState();
+    return {
+      state: rtmp ?? "unknown",
+      streaming: rtmp === null ? null : rtmp === "streaming",
+      userStopped: this.streamIntent.isUserStopped(id),
+      freedOn: this.streamIntent.getFreedOn(id)
+    };
+  }
+
+  /** FreeD on or off, towards the configured target when switching on. Independent of the RTMP push. */
+  async switchFreed(id: string, enabled: boolean): Promise<FreedState> {
+    const target = this.freedTarget;
+    if (enabled && !target) {
+      throw new FreedTargetMissingError();
+    }
+    const camId = 100 + (Number.parseInt(id.replace(/\D/g, ""), 10) || 0);
+    return this.setFreed(id, enabled, enabled && target ? { camId, addr: target.addr, port: target.port } : undefined);
+  }
+
   async setFreed(id: string, enabled: boolean, target?: FreedTarget): Promise<FreedState> {
     const cam = this.cameras.get(id);
     if (!cam) {
@@ -1011,6 +1054,11 @@ export class CameraService {
     }
 
     const freed = await cam.setFreed(enabled, target);
+    try {
+      this.streamIntent.setFreedOn(id, enabled);
+    } catch (err) {
+      this.logger?.warn({ err, camera: id }, "Could not save the FreeD state");
+    }
 
     this.eventBroker?.emit({
       type: "camera",
@@ -1096,7 +1144,7 @@ export class CameraService {
     }
 
     const { streamUrl, action, targetMatches } = await cam.startStream(options);
-    await this.autoFreed(id, true);
+    this.recordUserStopped(id, false);
     const snapshot = cam.getSnapshot();
 
     this.eventBroker?.emit({
@@ -1144,7 +1192,7 @@ export class CameraService {
     }
 
     await cam.stopStream();
-    await this.autoFreed(id, false);
+    this.recordUserStopped(id, true);
     const snapshot = cam.getSnapshot();
 
     this.eventBroker?.emit({
@@ -1159,22 +1207,32 @@ export class CameraService {
     return snapshot;
   }
 
-  /** FreeD only runs while a stream does, so an idle camera sends no tracking data. Failures are logged, never fatal. */
+  /** Failures are logged, never fatal. */
   private readonly mediaMtxApiUrl: string | undefined;
   private readonly freedTarget: { addr: string; port: number } | undefined;
-  private readonly freedAuto = new Set<string>();
 
-  private async autoFreed(id: string, enabled: boolean): Promise<void> {
+  /** Records a person's stop or start. A failure to save is logged; the camera state is already changed. */
+  private recordUserStopped(id: string, stopped: boolean): void {
+    try {
+      this.streamIntent.setUserStopped(id, stopped);
+    } catch (err) {
+      this.logger?.warn({ err, camera: id }, "Could not save the stop; it may not stick over a restart");
+    }
+  }
+
+  /**
+   * Recovery after a power cut, freeze or picam restart: when picam brings a push back, FreeD comes back on
+   * too, unless someone last set FreeD off. RTMP commands from a person never change FreeD.
+   */
+  private async restoreFreed(id: string): Promise<void> {
     const target = this.freedTarget;
     if (!target) return;
-    if (!enabled && !this.freedAuto.has(id)) return;
+    if (this.streamIntent.getFreedOn(id) === false) return;
     try {
       const camId = 100 + (Number.parseInt(id.replace(/\D/g, ""), 10) || 0);
-      await this.setFreed(id, enabled, enabled ? { camId, addr: target.addr, port: target.port } : undefined);
-      if (enabled) this.freedAuto.add(id);
-      else this.freedAuto.delete(id);
+      await this.setFreed(id, true, { camId, addr: target.addr, port: target.port });
     } catch (err) {
-      this.logger?.warn({ err, camera: id }, "Automatic FreeD switch failed");
+      this.logger?.warn({ err, camera: id }, "Restoring FreeD after recovery failed");
     }
   }
 
@@ -1192,7 +1250,7 @@ export class CameraService {
         const cam = item.name ? this.cameras.get(item.name) : undefined;
         if (!cam || !item.ready || !cam.markStreaming) continue;
         cam.markStreaming(true);
-        await this.autoFreed(item.name!, true);
+        await this.restoreFreed(item.name!);
       }
     } catch (err) {
       this.logger?.warn({ err }, "Could not read stream state from MediaMTX");
@@ -1203,9 +1261,6 @@ export class CameraService {
     if (this.healthTimer) clearInterval(this.healthTimer);
     for (const t of this.blurTimers.values()) clearTimeout(t);
     this.blurTimers.clear();
-    for (const id of [...this.freedAuto]) {
-      await this.autoFreed(id, false);
-    }
     for (const cam of this.cameras.values()) {
       await cam.close();
     }

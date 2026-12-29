@@ -35,6 +35,8 @@ export interface AppConfig {
   autoCycleStableMs: number;
   /** Where the cut counts are kept across restarts (PICAM_AUTO_CYCLE_STATE_FILE; "off" = memory only). */
   autoCycleStateFile?: string | undefined;
+  /** Stop/start and FreeD intent across restarts (PICAM_STREAM_STATE_FILE; "off" = memory only). */
+  streamIntentFilePath?: string | undefined;
   /** pitube URL; while it reports a live broadcast, auto-cycle asks instead (PICAM_PITUBE_URL). */
   pitubeUrl?: string | undefined;
   /**
@@ -122,6 +124,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     autoCycleCooldownMs: Math.max(60_000, Number.parseInt(env["PICAM_AUTO_CYCLE_COOLDOWN_MS"] ?? "900000", 10) || 900_000),
     autoCycleMaxCuts: Math.max(1, Number.parseInt(env["PICAM_AUTO_CYCLE_MAX_CUTS"] ?? "2", 10) || 2),
     autoCycleStableMs: Math.max(60_000, Number.parseInt(env["PICAM_AUTO_CYCLE_STABLE_MS"] ?? "600000", 10) || 600_000),
+    streamIntentFilePath: (() => {
+      const v = (env["PICAM_STREAM_STATE_FILE"] ?? "data/stream-state.json").trim();
+      return v === "" || v === "off" ? undefined : v;
+    })(),
     autoCycleStateFile: (() => {
       const v = (env["PICAM_AUTO_CYCLE_STATE_FILE"] ?? "data/auto-cycle-state.json").trim();
       return v === "" || v === "off" ? undefined : v;
